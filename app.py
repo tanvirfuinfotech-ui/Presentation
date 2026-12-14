@@ -1,10 +1,10 @@
 """AI Slide Maker (Flask). Env: GEMINI_API_KEY, APP_PASSWORD, PEXELS_API_KEY (photos).
 Local: pip install -r requirements.txt && python app.py"""
-import io, json, os, re
+import hashlib, hmac, io, json, os, re
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
-from flask import Flask, request, jsonify, send_file
+from flask import Flask, request, jsonify, send_file, session, redirect
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
@@ -13,6 +13,11 @@ from pptx.oxml.ns import qn, nsdecls
 from pptx.util import Inches as In, Pt
 
 app = Flask(__name__)
+# Master login. Override with MASTER_USER / MASTER_PASS environment variables.
+USER = os.getenv("MASTER_USER", "slide2026")
+PASS = os.getenv("MASTER_PASS", "slide2026")
+app.secret_key = hashlib.sha256(f"{os.getenv('GEMINI_API_KEY', '')}|{PASS}|slides".encode()).digest()
+app.config.update(SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=bool(os.getenv("VERCEL")))
 
 # name: bg1, bg2, card, accent, text
 THEMES = {
@@ -22,6 +27,21 @@ THEMES = {
     "Royal": ("1E0B36", "4C1D95", "351663", "F0ABFC", "FAF5FF"),
     "Sky": ("EFF6FF", "CFE2FF", "FFFFFF", "1D4ED8", "12213D"),
 }
+
+TYPES = {
+    "Education": "learning objectives, key concepts, examples, summary, questions",
+    "Business Pitch": "problem, solution, market, business model, roadmap",
+    "Project Report": "overview, progress, results, challenges, next steps",
+    "Marketing Plan": "audience, goals, channels, campaign, budget",
+    "Research": "background, question, method, findings, conclusion",
+    "Product Launch": "need, product, features, pricing, timeline",
+    "Portfolio": "introduction, skills, experience, projects, contact",
+}
+
+def language(d):
+    if d.get("lang") in ("English", "Bangla"):
+        return d["lang"]
+    return "Bangla" if re.search("[\u0980-\u09ff]", str(d.get("prompt"))) else "English"
 
 def rgb(h):
     return RGBColor.from_string(h)
@@ -145,26 +165,23 @@ def build(deck, theme):
     return out
 
 def allowed():
-    pw = os.getenv("APP_PASSWORD", "").strip()
-    given = str((request.get_json(silent=True) or {}).get("password", "")).strip()
-    return bool(pw) and given == pw
+    return session.get("ok") is True
 
 @app.post("/api/generate")
 def generate():
     if not allowed():
-        msg = "Password vul." if os.getenv("APP_PASSWORD", "").strip() else "Server e APP_PASSWORD pawa jay nai. Vercel e set kore Redeploy korun."
-        return jsonify(error=msg), 401
+        return jsonify(error="Please log in again."), 401
     d = request.get_json()
     key = os.getenv("GEMINI_API_KEY")
     if not key:
-        return jsonify(error="GEMINI_API_KEY set kora nai."), 500
+        return jsonify(error="GEMINI_API_KEY is not set."), 500
     n = min(12, max(3, int(d.get("count") or 6)))
     system = ('Write a natural, specific presentation, like an experienced human teacher or consultant. '
               'Vary slide titles; avoid cliches. Do not invent statistics. Reply with JSON only: '
               '{"title":str,"subtitle":str,"image":str,"slides":[{"title":str,"bullets":[str],"image":str}]}. '
               '3-4 bullets per slide, each under 12 words. "image" is a 2-4 word ENGLISH photo search query.')
     try:
-        ask = f"Type: {d.get('type')}\nLanguage: {d.get('lang')}\nContent slides: {n}\nRequest: {str(d.get('prompt'))[:2000]}"
+        ask = f"Type: {d.get('type')}\nSuggested flow: {TYPES.get(d.get('type'), '')}\nLanguage: {language(d)} (write title, subtitle and bullets only in this language)\nContent slides: {n}\nRequest: {str(d.get('prompt'))[:2000]}"
         r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{os.getenv('GEMINI_MODEL', 'gemini-3.8-flash')}:generateContent",
             timeout=120, headers={"x-goog-api-key": key},
             json={"systemInstruction": {"parts": [{"text": system}]},
@@ -172,23 +189,23 @@ def generate():
                   "generationConfig": {"responseMimeType": "application/json"}})
         body = r.json()
         if r.status_code == 429:
-            return jsonify(error="Free limit sesh. Kichukkhon pore abar cheshta korun."), 429
+            return jsonify(error="Free limit reached. Please try again later."), 429
         if not r.ok:
             return jsonify(error=body.get("error", {}).get("message", "API error")), 502
         t = "".join(p.get("text", "") for p in body["candidates"][0]["content"]["parts"] if not p.get("thought"))
         return jsonify(json.loads(t[t.find("{"):t.rfind("}") + 1]))
     except Exception as e:
-        return jsonify(error=f"Slide banano jay nai: {e}"), 502
+        return jsonify(error=f"Could not create slides: {e}"), 502
 
 @app.post("/api/download")
 def download():
     if not allowed():
-        return jsonify(error="Password vul."), 401
+        return jsonify(error="Please log in again."), 401
     d = request.get_json()
     return send_file(build(d["deck"], d.get("theme")), as_attachment=True, download_name="presentation.pptx",
         mimetype="application/vnd.openxmlformats-officedocument.presentationml.presentation")
 
-PAGE = """<!doctype html><html lang="bn"><head><meta charset="utf-8">
+PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>AI Slide Maker</title>
 <link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;700&family=Poppins:wght@400;700&display=swap" rel="stylesheet">
 <style>
@@ -201,32 +218,66 @@ button{font:700 16px Poppins,sans-serif;padding:12px 22px;margin-right:10px;bord
 button:active{transform:translateY(4px);box-shadow:0 2px 0 #148f7d}button:disabled{opacity:.5}
 .slide{margin:28px 0;padding:24px;border-radius:18px;background:linear-gradient(135deg,#1b2450,#2b1b5e);box-shadow:0 30px 45px #000a;transform:perspective(900px) rotateX(5deg);transition:.3s}
 .slide:hover{transform:perspective(900px) rotateX(0) translateY(-6px)}.slide h3{margin:0;color:#5eead4}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px}header a{color:#5eead4}.sub{margin-top:-18px;opacity:.8}
+.row{grid-template-columns:repeat(4,1fr)}.names{font-size:13px;opacity:.75}
+.chips button{font-size:13px;font-weight:400;padding:6px 12px;margin:0 8px 14px 0;background:#ffffff1c;color:#fff;box-shadow:none}
+@media(max-width:600px){.row{grid-template-columns:1fr 1fr}.names{display:none}}
+.login{max-width:400px;padding-top:12vh}.login button{width:100%}.err{color:#fda4af}
 </style></head><body><main>
-<h1>AI Slide Maker</h1><div class="panel">
-<div class="row"><select id="type"><option>Education</option><option>Business Pitch</option><option>Project Report</option><option>Marketing Plan</option><option>Research</option><option>Product Launch</option><option>Portfolio</option></select>
-<select id="theme">__THEMES__</select><select id="lang"><option>Bangla</option><option>English</option></select><input id="count" type="number" min="3" max="12" value="7" aria-label="Slide songkha"></div>
-<input id="password" type="password" placeholder="App password">
-<textarea id="prompt" rows="4" placeholder="Ki niye presentation chan?"></textarea>
-<button id="make">Slide banao</button><button id="save" hidden>PowerPoint download</button><p id="status"></p></div>
+<header><h1>AI Slide Maker</h1><a href="/logout">Log out</a></header>
+<p class="sub">Professional presentations in English or Bangla, ready for PowerPoint.</p><div class="panel">
+<div class="row names"><span>Presentation type</span><span>Theme</span><span>Language</span><span>Slides</span></div>
+<div class="row"><select id="type">__TYPES__</select>
+<select id="theme">__THEMES__</select><select id="lang"><option value="Auto">Language: Auto</option><option>English</option><option>Bangla</option></select><input id="count" type="number" min="3" max="12" value="7" aria-label="Number of slides"></div>
+<textarea id="prompt" rows="4" placeholder="What is your presentation about?"></textarea>
+<div class="chips"><button type="button">Climate change for Class 10</button><button type="button">Startup pitch for a food delivery app</button><button type="button">Video editing portfolio</button></div>
+<button id="make">Create slides</button><button id="save" hidden>Download PowerPoint</button><p id="status"></p></div>
 <div id="preview"></div></main><script>
 const $=i=>document.getElementById(i);let deck;
 async function post(url,data){const r=await fetch(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(data)});
+if(r.status===401){location.href="/login";throw Error("Please log in again.")}
 if(!r.ok){const e=await r.json().catch(()=>({}));throw Error(e.error||"Server error "+r.status)}return r}
-async function run(btn,msg,job){btn.disabled=true;$("status").textContent=msg;try{await job();$("status").textContent="Hoye geche."}catch(e){$("status").textContent=e.message}btn.disabled=false}
-$("make").onclick=()=>run($("make"),"Slide toiri hocche...",async()=>{
-const data={};["type","lang","count","password","prompt"].forEach(k=>data[k]=$(k).value);
+async function run(btn,msg,job){btn.disabled=true;$("status").textContent=msg;try{await job();$("status").textContent="Done."}catch(e){$("status").textContent=e.message}btn.disabled=false}
+document.querySelectorAll(".chips button").forEach(b=>b.onclick=()=>$("prompt").value=b.textContent);
+$("make").onclick=()=>run($("make"),"Creating slides...",async()=>{
+const data={};["type","lang","count","prompt"].forEach(k=>data[k]=$(k).value);
 deck=await(await post("/api/generate",data)).json();$("preview").textContent="";
 for(const s of [{title:deck.title,bullets:[deck.subtitle]},...deck.slides]){const d=document.createElement("section");d.className="slide";
 const h=document.createElement("h3");h.textContent=s.title;d.append(h);for(const b of s.bullets){const p=document.createElement("p");p.textContent=b;d.append(p)}$("preview").append(d)}
 $("save").hidden=false});
-$("save").onclick=()=>run($("save"),"PowerPoint toiri hocche...",async()=>{
-const r=await post("/api/download",{deck,theme:$("theme").value,password:$("password").value});
+$("save").onclick=()=>run($("save"),"Preparing PowerPoint...",async()=>{
+const r=await post("/api/download",{deck,theme:$("theme").value});
 const a=document.createElement("a");a.href=URL.createObjectURL(await r.blob());a.download="presentation.pptx";a.click()});
 </script></body></html>"""
 
+def login_page(error=""):
+    head = PAGE[:PAGE.index("<body>")]
+    return head + f"""<body><main class="login"><h1>AI Slide Maker</h1><form class="panel" method="post">
+<input name="username" placeholder="Username" autocomplete="username" required>
+<input name="password" type="password" placeholder="Password" autocomplete="current-password" required>
+<button>Log in</button><p class="err">{error}</p></form></main></body></html>"""
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "GET":
+        return login_page()
+    user = request.form.get("username", "").strip()
+    pw = request.form.get("password", "")
+    if hmac.compare_digest(user.encode(), USER.encode()) and hmac.compare_digest(pw.encode(), PASS.encode()):
+        session["ok"] = True
+        return redirect("/")
+    return login_page("Wrong username or password."), 401
+
+@app.get("/logout")
+def logout():
+    session.clear()
+    return redirect("/login")
+
 @app.get("/")
 def home():
-    return PAGE.replace("__THEMES__", "".join(f"<option>{t}</option>" for t in THEMES))
+    if not allowed():
+        return redirect("/login")
+    return PAGE.replace("__TYPES__", "".join(f"<option>{t}</option>" for t in TYPES)).replace("__THEMES__", "".join(f"<option>{t}</option>" for t in THEMES))
 
 if __name__ == "__main__":
     app.run(debug=False)
