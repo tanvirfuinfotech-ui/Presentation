@@ -145,13 +145,15 @@ def build(deck, theme):
     return out
 
 def allowed():
-    pw = os.getenv("APP_PASSWORD")
-    return bool(pw) and (request.get_json(silent=True) or {}).get("password") == pw
+    pw = os.getenv("APP_PASSWORD", "").strip()
+    given = str((request.get_json(silent=True) or {}).get("password", "")).strip()
+    return bool(pw) and given == pw
 
 @app.post("/api/generate")
 def generate():
     if not allowed():
-        return jsonify(error="Password vul, ba APP_PASSWORD set kora nai."), 401
+        msg = "Password vul." if os.getenv("APP_PASSWORD", "").strip() else "Server e APP_PASSWORD pawa jay nai. Vercel e set kore Redeploy korun."
+        return jsonify(error=msg), 401
     d = request.get_json()
     key = os.getenv("ANTHROPIC_API_KEY")
     if not key:
