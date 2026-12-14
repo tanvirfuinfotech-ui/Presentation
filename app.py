@@ -1,4 +1,4 @@
-"""AI Slide Maker (Flask). Env: ANTHROPIC_API_KEY, APP_PASSWORD, PEXELS_API_KEY (photos).
+"""AI Slide Maker (Flask). Env: GEMINI_API_KEY, APP_PASSWORD, PEXELS_API_KEY (photos).
 Local: pip install -r requirements.txt && python app.py"""
 import io, json, os, re
 from concurrent.futures import ThreadPoolExecutor
@@ -155,23 +155,27 @@ def generate():
         msg = "Password vul." if os.getenv("APP_PASSWORD", "").strip() else "Server e APP_PASSWORD pawa jay nai. Vercel e set kore Redeploy korun."
         return jsonify(error=msg), 401
     d = request.get_json()
-    key = os.getenv("ANTHROPIC_API_KEY")
+    key = os.getenv("GEMINI_API_KEY")
     if not key:
-        return jsonify(error="ANTHROPIC_API_KEY set kora nai."), 500
+        return jsonify(error="GEMINI_API_KEY set kora nai."), 500
     n = min(12, max(3, int(d.get("count") or 6)))
     system = ('Write a natural, specific presentation, like an experienced human teacher or consultant. '
               'Vary slide titles; avoid cliches. Do not invent statistics. Reply with JSON only: '
               '{"title":str,"subtitle":str,"image":str,"slides":[{"title":str,"bullets":[str],"image":str}]}. '
               '3-4 bullets per slide, each under 12 words. "image" is a 2-4 word ENGLISH photo search query.')
     try:
-        r = requests.post("https://api.anthropic.com/v1/messages", timeout=120,
-            headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
-            json={"model": "claude-sonnet-5-5", "max_tokens": 8000, "system": system,
-                  "messages": [{"role": "user", "content": f"Type: {d.get('type')}\nLanguage: {d.get('lang')}\nContent slides: {n}\nRequest: {str(d.get('prompt'))[:2000]}"}]})
+        ask = f"Type: {d.get('type')}\nLanguage: {d.get('lang')}\nContent slides: {n}\nRequest: {str(d.get('prompt'))[:2000]}"
+        r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{os.getenv('GEMINI_MODEL', 'gemini-3.8-flash')}:generateContent",
+            timeout=120, headers={"x-goog-api-key": key},
+            json={"systemInstruction": {"parts": [{"text": system}]},
+                  "contents": [{"role": "user", "parts": [{"text": ask}]}],
+                  "generationConfig": {"responseMimeType": "application/json"}})
         body = r.json()
+        if r.status_code == 429:
+            return jsonify(error="Free limit sesh. Kichukkhon pore abar cheshta korun."), 429
         if not r.ok:
             return jsonify(error=body.get("error", {}).get("message", "API error")), 502
-        t = "".join(b["text"] for b in body["content"] if b["type"] == "text")
+        t = "".join(p.get("text", "") for p in body["candidates"][0]["content"]["parts"] if not p.get("thought"))
         return jsonify(json.loads(t[t.find("{"):t.rfind("}") + 1]))
     except Exception as e:
         return jsonify(error=f"Slide banano jay nai: {e}"), 502
