@@ -197,6 +197,37 @@ def generate():
     except Exception as e:
         return jsonify(error=f"Could not create slides: {e}"), 502
 
+@app.post("/api/excel")
+def excel():
+    if not allowed():
+        return jsonify(error="Please log in again."), 401
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    deck = request.get_json()["deck"]
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Slides"
+    ws.append(["Slide", "Title", "Points"])
+    ws.append([1, str(deck.get("title", "")), str(deck.get("subtitle", ""))])
+    for n, item in enumerate(deck["slides"], 2):
+        ws.append([n, str(item.get("title", "")), "\n".join("• " + str(b) for b in item.get("bullets", []))])
+    for row in ws.iter_rows():
+        for cell in row:
+            if isinstance(cell.value, str):
+                cell.data_type = "s"  # never treat text as a formula
+            face = "Kalpurush" if re.search("[\u0980-\u09ff]", str(cell.value)) else "Calibri"
+            cell.font = Font(name=face, bold=cell.row == 1, color="FFFFFF" if cell.row == 1 else "000000")
+            cell.alignment = Alignment(wrap_text=True, vertical="top")
+    for cell in ws[1]:
+        cell.fill = PatternFill("solid", fgColor="3B2A8C")
+    for col, width in zip("ABC", (8, 38, 80)):
+        ws.column_dimensions[col].width = width
+    out = io.BytesIO()
+    wb.save(out)
+    out.seek(0)
+    return send_file(out, as_attachment=True, download_name="presentation.xlsx",
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
 @app.post("/api/download")
 def download():
     if not allowed():
@@ -223,6 +254,9 @@ header{display:flex;justify-content:space-between;align-items:center;gap:12px}he
 .chips button{font-size:13px;font-weight:400;padding:6px 12px;margin:0 8px 14px 0;background:#ffffff1c;color:#fff;box-shadow:none}
 @media(max-width:600px){.row{grid-template-columns:1fr 1fr}.names{display:none}}
 .login{max-width:400px;padding-top:12vh}.login button{width:100%}.err{color:#fda4af}
+#more{font-size:24px;line-height:1}dialog{width:min(340px,92vw);border:1px solid #ffffff30;border-radius:18px;background:#1b2450;color:#fff;box-shadow:0 30px 60px #000c}
+dialog::backdrop{background:#000a}dialog button{display:block;width:100%;margin:0 0 14px}dialog .plain{background:#ffffff22;color:#fff;box-shadow:none}
+@media print{body{background:#fff;color:#000}header,.sub,.panel,dialog{display:none}.slide{background:#fff;color:#000;box-shadow:none;transform:none;border:1px solid #999;break-inside:avoid;break-after:page;min-height:160mm;margin:0}.slide h3{color:#1e3a8a}}
 </style></head><body><main>
 <header><h1>AI Slide Maker</h1><a href="/logout">Log out</a></header>
 <p class="sub">Professional presentations in English or Bangla, ready for PowerPoint.</p><div class="panel">
@@ -231,8 +265,12 @@ header{display:flex;justify-content:space-between;align-items:center;gap:12px}he
 <select id="theme">__THEMES__</select><select id="lang"><option value="Auto">Language: Auto</option><option>English</option><option>Bangla</option></select><input id="count" type="number" min="3" max="12" value="7" aria-label="Number of slides"></div>
 <textarea id="prompt" rows="4" placeholder="What is your presentation about?"></textarea>
 <div class="chips"><button type="button">Climate change for Class 10</button><button type="button">Startup pitch for a food delivery app</button><button type="button">Video editing portfolio</button></div>
-<button id="make">Create slides</button><button id="save" hidden>Download PowerPoint</button><p id="status"></p></div>
-<div id="preview"></div></main><script>
+<button id="make">Create slides</button><button id="more" type="button" aria-label="Export options" hidden>&#8943;</button><p id="status"></p></div>
+<div id="preview"></div>
+<dialog id="menu"><h3>Export presentation</h3><button id="save">PowerPoint (.pptx)</button><button id="pdf">PDF (.pdf)</button>
+<button id="xlsx">Excel (.xlsx)</button><button id="print">Print</button><button id="close" class="plain">Close</button></dialog></main><script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script>
 const $=i=>document.getElementById(i);let deck;
 async function post(url,data){const r=await fetch(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(data)});
 if(r.status===401){location.href="/login";throw Error("Please log in again.")}
@@ -244,10 +282,24 @@ const data={};["type","lang","count","prompt"].forEach(k=>data[k]=$(k).value);
 deck=await(await post("/api/generate",data)).json();$("preview").textContent="";
 for(const s of [{title:deck.title,bullets:[deck.subtitle]},...deck.slides]){const d=document.createElement("section");d.className="slide";
 const h=document.createElement("h3");h.textContent=s.title;d.append(h);for(const b of s.bullets){const p=document.createElement("p");p.textContent=b;d.append(p)}$("preview").append(d)}
-$("save").hidden=false});
+$("more").hidden=false});
 $("save").onclick=()=>run($("save"),"Preparing PowerPoint...",async()=>{
 const r=await post("/api/download",{deck,theme:$("theme").value});
 const a=document.createElement("a");a.href=URL.createObjectURL(await r.blob());a.download="presentation.pptx";a.click()});
+
+function save(blob,name){const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;a.click()}
+$("more").onclick=()=>$("menu").showModal();
+$("close").onclick=()=>$("menu").close();
+$("menu").addEventListener("click",e=>{if(e.target.tagName==="BUTTON")$("menu").close()});
+$("print").onclick=()=>setTimeout(()=>window.print(),100);
+$("xlsx").onclick=()=>run($("more"),"Preparing Excel...",async()=>save(await(await post("/api/excel",{deck})).blob(),"presentation.xlsx"));
+$("pdf").onclick=()=>run($("more"),"Preparing PDF...",async()=>{
+await document.fonts.ready;const pdf=new jspdf.jsPDF({orientation:"landscape",unit:"mm",format:"a4"});
+const list=[...document.querySelectorAll(".slide")];
+for(let i=0;i<list.length;i++){const c=await html2canvas(list[i],{scale:2,onclone:(doc,el)=>{el.style.transform="none";el.style.transition="none";el.style.boxShadow="none"}});
+const k=Math.min(277/c.width,190/c.height),w=c.width*k,h=c.height*k;if(i)pdf.addPage();
+pdf.addImage(c.toDataURL("image/jpeg",.92),"JPEG",(297-w)/2,(210-h)/2,w,h)}
+pdf.save("presentation.pdf")});
 </script></body></html>"""
 
 def login_page(error=""):
