@@ -19,7 +19,9 @@ app = Flask(__name__)
 # Master login. Override with MASTER_USER / MASTER_PASS environment variables.
 USER = os.getenv("MASTER_USER", "slide2026")
 PASS = os.getenv("MASTER_PASS", "slide2026")
-app.secret_key = hashlib.sha256(f"{os.getenv('GEMINI_API_KEY', '')}|{PASS}|slides".encode()).digest()
+_seed = os.getenv("SECRET_KEY") or os.getenv("GEMINI_API_KEY") or ""
+# Without any private seed, use a random key so nobody can forge a login cookie from public defaults.
+app.secret_key = hashlib.sha256(f"{_seed}|{PASS}|slides".encode()).digest() if _seed else secrets.token_bytes(32)
 app.config.update(SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=bool(os.getenv("VERCEL")))
 
 # name: bg1, bg2, card, accent, text
@@ -235,7 +237,7 @@ def check_pw(pw, rec):
     return hmac.compare_digest(hash_pw(pw, rec["salt"]), rec["hash"])
 
 def admin_only():
-    return session.get("ok") is True and session.get("admin") is True
+    return session.get("ok") is True and session.get("admin") is True and session.get("user") == USER.lower()
 
 def acc_reply(**extra):
     return jsonify(users=sorted(users_all()), persistent=PERSISTENT, **extra)
