@@ -177,6 +177,35 @@ def build(deck, theme):
 def allowed():
     return session.get("ok") is True
 
+def ask_gemini(key, system, ask):
+    """Try each model quickly; use low thinking so replies stay fast."""
+    models = [m for m in (os.getenv("GEMINI_MODEL"), "gemini-3.8-flash", "gemini-4-hydrogen") if m]
+    body, status = {}, 0
+    for model in dict.fromkeys(models):
+        for thinking in (True, False):
+            cfg = {"responseMimeType": "application/json", "maxOutputTokens": 6000}
+            if thinking:
+                cfg["thinkingConfig"] = {"thinkingLevel": "low"}
+            try:
+                r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                    timeout=50, headers={"x-goog-api-key": key},
+                    json={"systemInstruction": {"parts": [{"text": system}]},
+                          "contents": [{"role": "user", "parts": [{"text": ask}]}],
+                          "generationConfig": cfg})
+            except requests.exceptions.RequestException:
+                body, status = {"error": {"message": "Request timed out."}}, 504
+                break  # slow model: move on to the next one
+            status = r.status_code
+            body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+            if status == 200:
+                return body, 200
+            if status == 400 and thinking:
+                continue  # this model may not accept thinkingConfig: retry without it
+            break
+        if status == 429:
+            break
+    return body, status
+
 @app.post("/api/generate")
 def generate():
     if not allowed():
@@ -193,16 +222,12 @@ def generate():
               '"image" is a 2-4 word ENGLISH photo search query that visually matches that slide.')
     try:
         ask = f"Type: {d.get('type')}\nSuggested flow: {TYPES.get(d.get('type'), '')}\nLanguage: {language(d)} (write title, subtitle and bullets only in this language)\nContent slides: {n}\nRequest: {str(d.get('prompt'))[:2000]}"
-        r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{os.getenv('GEMINI_MODEL', 'gemini-3.8-flash')}:generateContent",
-            timeout=120, headers={"x-goog-api-key": key},
-            json={"systemInstruction": {"parts": [{"text": system}]},
-                  "contents": [{"role": "user", "parts": [{"text": ask}]}],
-                  "generationConfig": {"responseMimeType": "application/json"}})
-        body = r.json()
-        if r.status_code == 429:
-            return jsonify(error="Free limit reached. Please try again later."), 429
-        if not r.ok:
-            return jsonify(error=body.get("error", {}).get("message", "API error")), 502
+        body, status = ask_gemini(key, system, ask)
+        if status == 429:
+            return jsonify(error="Free limit reached. Please try again in a few minutes."), 429
+        if status != 200:
+            msg = body.get("error", {}).get("message", "") if isinstance(body, dict) else ""
+            return jsonify(error=f"Gemini is not responding ({status}). {msg}".strip()), 502
         t = "".join(p.get("text", "") for p in body["candidates"][0]["content"]["parts"] if not p.get("thought"))
         return jsonify(json.loads(t[t.find("{"):t.rfind("}") + 1]))
     except Exception as e:
