@@ -1,13 +1,15 @@
-"""AI Slide Maker (Flask). Env: GEMINI_API_KEY, APP_PASSWORD, PEXELS_API_KEY (photos).
+"""AI Slide Maker (Flask). Env: GEMINI_API_KEY, PEXELS_API_KEY (photos), optional MASTER_USER / MASTER_PASS.
 Local: pip install -r requirements.txt && python app.py"""
 import hashlib, hmac, io, json, os, re
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 
 import requests
-from flask import Flask, request, jsonify, send_file, session, redirect
+from flask import Flask, Response, jsonify, redirect, request, send_file, session
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
+from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.oxml import parse_xml
 from pptx.oxml.ns import qn, nsdecls
 from pptx.util import Inches as In, Pt
@@ -27,7 +29,6 @@ THEMES = {
     "Royal": ("1E0B36", "4C1D95", "351663", "F0ABFC", "FAF5FF"),
     "Sky": ("EFF6FF", "CFE2FF", "FFFFFF", "1D4ED8", "12213D"),
 }
-
 TYPES = {
     "Education": "learning objectives, key concepts, examples, summary, questions",
     "Business Pitch": "problem, solution, market, business model, roadmap",
@@ -37,6 +38,7 @@ TYPES = {
     "Product Launch": "need, product, features, pricing, timeline",
     "Portfolio": "introduction, skills, experience, projects, contact",
 }
+
 
 def language(d):
     if d.get("lang") in ("English", "Bangla"):
@@ -65,11 +67,11 @@ def box(slide, x, y, w, h, color, kind=MSO_SHAPE.ROUNDED_RECTANGLE):
     effect_3d(s)
     return s
 
-def style(paragraph, text, size, color, bold, heading):
+def style(paragraph, text, size, color, bold, heading, face=None):
     run = paragraph.add_run()
     run.text = text
     bangla = bool(re.search("[\u0980-\u09ff]", text))
-    face = "Kalpurush" if bangla else ("Georgia" if heading else "Segoe UI")
+    face = face or ("Kalpurush" if bangla else ("Georgia" if heading else "Segoe UI"))
     f = run.font
     f.size, f.bold, f.name = Pt(size), bold, face
     f.color.rgb = rgb(color)
@@ -79,30 +81,37 @@ def style(paragraph, text, size, color, bold, heading):
     for i, tag in enumerate(("ea", "cs")):
         rpr.insert(at + i, parse_xml(f'<a:{tag} {nsdecls("a")} typeface="{face}"/>'))
 
-def write(shape, lines, size, color, bold=False, heading=False):
+def write(shape, lines, size, color, bold=False, heading=False, face=None, align=PP_ALIGN.LEFT, gap=0, anchor=None):
     tf = shape.text_frame
     tf.word_wrap = True
+    if anchor is not None:
+        tf.vertical_anchor = anchor
     for i, line in enumerate(lines):
         p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
-        p.space_after = Pt(12)
-        style(p, line, size, color, bold, heading)
+        p.alignment = align
+        p.space_after = Pt(gap)
+        style(p, line, size, color, bold, heading, face)
 
 def text(slide, x, y, w, h, lines, size, color, **kw):
     write(slide.shapes.add_textbox(In(x), In(y), In(w), In(h)), lines, size, color, **kw)
 
-def photo(query):
+@lru_cache(maxsize=128)
+def photo(query, topic=""):
     key = os.getenv("PEXELS_API_KEY")
-    if not key or not query:
+    if not key:
         return None
-    try:
-        r = requests.get("https://api.pexels.com/v1/search", headers={"Authorization": key},
-                         params={"query": query, "per_page": 1, "orientation": "landscape"}, timeout=10)
-        url = r.json()["photos"][0]["src"]["large"]
-        img = requests.get(url, timeout=15)
-        img.raise_for_status()
-        return img.content
-    except Exception:
-        return None
+    for q in (query, topic):
+        if not q:
+            continue
+        try:
+            r = requests.get("https://api.pexels.com/v1/search", headers={"Authorization": key},
+                             params={"query": q, "per_page": 1, "orientation": "landscape"}, timeout=10)
+            img = requests.get(r.json()["photos"][0]["src"]["large"], timeout=15)
+            img.raise_for_status()
+            return img.content
+        except Exception:
+            continue
+    return None
 
 def picture(slide, data, x, y, w, h):
     pic = slide.shapes.add_picture(io.BytesIO(data), In(x), In(y))
@@ -117,8 +126,10 @@ def picture(slide, data, x, y, w, h):
 def build(deck, theme):
     bg1, bg2, card, accent, ink = THEMES.get(theme, THEMES["Midnight"])
     slides = deck["slides"][:12]
+    topic = str(deck.get("image", ""))
+    jobs = [(topic, "")] + [(str(s.get("image", "")), topic) for s in slides]
     with ThreadPoolExecutor(6) as pool:
-        photos = list(pool.map(photo, [deck.get("image")] + [s.get("image") for s in slides]))
+        photos = list(pool.map(lambda a: photo(*a), jobs))
     prs = Presentation()
     prs.slide_width, prs.slide_height = In(13.333), In(7.5)
 
@@ -126,39 +137,38 @@ def build(deck, theme):
         s = prs.slides.add_slide(prs.slide_layouts[5])  # title only
         fill = s.background.fill
         fill.gradient()
-        fill.gradient_angle = 45
+        fill.gradient_angle = 315
         fill.gradient_stops[0].color.rgb = rgb(bg1)
         fill.gradient_stops[1].color.rgb = rgb(bg2)
         t = s.shapes.title
         t.left, t.top, t.width, t.height = In(x), In(y), In(w), In(h)
-        write(t, [title], size, ink, bold=True, heading=True)
+        write(t, [title], size, ink, bold=True, heading=True, anchor=MSO_ANCHOR.MIDDLE)
         return s
 
-    img = photos[0]
-    s = new(deck["title"], 0.8, 1.7, 6 if img else 11.5, 2.6, 40)
-    box(s, 0.9, 4.45, 2.2, 0.12, accent)
-    text(s, 0.8, 4.8, 6 if img else 11.5, 1.5, [deck.get("subtitle", "")], 20, ink)
-    if img:
-        picture(s, img, 7.3, 0.8, 5.3, 5.9)
+    def badge(s, emoji, x, y, d, size):
+        c = box(s, x, y, d, d, accent, MSO_SHAPE.OVAL)
+        write(c, [emoji or "\u2728"], size, bg1, face="Segoe UI Emoji", align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
 
-    for n, (item, img) in enumerate(zip(slides, photos[1:])):
-        bullets = item.get("bullets", [])[:4]
-        left = bool(img) and n % 2 == 1
-        if img:  # photo + 3D panel, sides alternate
-            tx = 6.1 if left else 0.7
-            s = new(item["title"], tx, 0.4, 6.5, 1.4, 30)
-            box(s, tx, 2.0, 6.5, 4.8, card)
-            text(s, tx + 0.35, 2.3, 5.8, 4.2, ["• " + b for b in bullets], 20, ink)
-            picture(s, img, 0.7 if left else 7.6, 1.2, 5, 5.2)
-        else:  # numbered 3D cards
-            s = new(item["title"], 0.7, 0.4, 11.9, 1.4, 32)
-            w = 11.9 / max(len(bullets), 1)
-            for i, b in enumerate(bullets):
-                x = 0.7 + i * w
-                box(s, x + 0.1, 2.5, w - 0.3, 4, card)
-                c = box(s, x + 0.4, 2.1, 0.9, 0.9, accent, MSO_SHAPE.OVAL)
-                write(c, [str(i + 1)], 18, bg1, bold=True)
-                text(s, x + 0.2, 3.4, w - 0.5, 3, [b], 19, ink)
+    def visual(s, data, emoji, x, y, w, h):
+        if data:
+            picture(s, data, x, y, w, h)
+        else:  # always keep a picture area: big emoji card
+            c = box(s, x, y, w, h, card)
+            write(c, [emoji or "\u2728"], 96, ink, face="Segoe UI Emoji", align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
+
+    s = new(str(deck.get("title", "")), 0.8, 1.9, 6.4, 2.4, 40)
+    badge(s, deck.get("emoji"), 0.8, 0.8, 1.0, 40)
+    box(s, 0.9, 4.45, 2.2, 0.12, accent)
+    text(s, 0.8, 4.8, 6.4, 1.5, [str(deck.get("subtitle", ""))], 20, ink)
+    visual(s, photos[0], deck.get("emoji"), 7.5, 0.9, 5.0, 5.7)
+
+    for item, data in zip(slides, photos[1:]):
+        bullets = [str(b) for b in item.get("bullets", [])[:6]]
+        s = new(str(item.get("title", "")), 1.8, 0.45, 6.0, 1.1, 30)
+        badge(s, item.get("emoji"), 0.7, 0.55, 0.9, 28)
+        box(s, 0.7, 1.9, 7.0, 5.0, card)
+        text(s, 1.0, 2.2, 6.4, 4.4, ["\u2022 " + b for b in bullets], 17 if len(bullets) >= 5 else 20, ink, gap=10)
+        visual(s, data, item.get("emoji"), 8.1, 1.9, 4.5, 5.0)
     out = io.BytesIO()
     prs.save(out)
     out.seek(0)
@@ -178,8 +188,9 @@ def generate():
     n = min(12, max(3, int(d.get("count") or 6)))
     system = ('Write a natural, specific presentation, like an experienced human teacher or consultant. '
               'Vary slide titles; avoid cliches. Do not invent statistics. Reply with JSON only: '
-              '{"title":str,"subtitle":str,"image":str,"slides":[{"title":str,"bullets":[str],"image":str}]}. '
-              '3-4 bullets per slide, each under 12 words. "image" is a 2-4 word ENGLISH photo search query.')
+              '{"title":str,"subtitle":str,"emoji":str,"image":str,"slides":[{"title":str,"emoji":str,"bullets":[str],"image":str}]}. '
+              '4-6 bullets per slide, each under 10 words. "emoji" is ONE emoji that fits the topic. '
+              '"image" is a 2-4 word ENGLISH photo search query that visually matches that slide.')
     try:
         ask = f"Type: {d.get('type')}\nSuggested flow: {TYPES.get(d.get('type'), '')}\nLanguage: {language(d)} (write title, subtitle and bullets only in this language)\nContent slides: {n}\nRequest: {str(d.get('prompt'))[:2000]}"
         r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{os.getenv('GEMINI_MODEL', 'gemini-3.8-flash')}:generateContent",
@@ -196,6 +207,15 @@ def generate():
         return jsonify(json.loads(t[t.find("{"):t.rfind("}") + 1]))
     except Exception as e:
         return jsonify(error=f"Could not create slides: {e}"), 502
+
+@app.get("/api/photo")
+def photo_route():
+    if not allowed():
+        return jsonify(error="Please log in again."), 401
+    data = photo(request.args.get("q", "")[:80], request.args.get("t", "")[:80])
+    if not data:
+        return jsonify(error="No photo"), 404
+    return Response(data, mimetype="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
 
 @app.post("/api/excel")
 def excel():
@@ -236,27 +256,31 @@ def download():
     return send_file(build(d["deck"], d.get("theme")), as_attachment=True, download_name="presentation.pptx",
         mimetype="application/vnd.openxmlformats-officedocument.presentationml.presentation")
 
-PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>AI Slide Maker</title>
 <link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;700&family=Poppins:wght@400;700&display=swap" rel="stylesheet">
 <style>
 *{box-sizing:border-box}body{margin:0;min-height:100vh;color:#f4f7ff;background:radial-gradient(circle at 20% 0,#3b2a8c,#0b1026 60%);font:16px/1.6 Poppins,Kalpurush,'Hind Siliguri',sans-serif}
-main{max-width:860px;margin:auto;padding:30px 16px}h1{font-size:2.4rem;text-shadow:0 2px 0 #5b4bc4,0 4px 0 #3b2a8c,0 12px 20px #0009}
+main{max-width:960px;margin:auto;padding:30px 16px}h1{font-size:2.4rem;text-shadow:0 2px 0 #5b4bc4,0 4px 0 #3b2a8c,0 12px 20px #0009}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px}header a{color:#5eead4}.sub{margin-top:-18px;opacity:.8}
 .panel{background:#ffffff14;border:1px solid #ffffff30;border-radius:20px;padding:20px;box-shadow:0 24px 50px #0008,inset 0 1px 0 #fff4}
-.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.row{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.names{font-size:13px;opacity:.75}
 input,select,textarea{width:100%;font:inherit;padding:10px;margin-bottom:12px;border-radius:10px;border:1px solid #ffffff30;background:#10173a;color:#fff}
 button{font:700 16px Poppins,sans-serif;padding:12px 22px;margin-right:10px;border:0;border-radius:12px;background:#5eead4;color:#062925;box-shadow:0 6px 0 #148f7d,0 12px 20px #0008;cursor:pointer}
 button:active{transform:translateY(4px);box-shadow:0 2px 0 #148f7d}button:disabled{opacity:.5}
-.slide{margin:28px 0;padding:24px;border-radius:18px;background:linear-gradient(135deg,#1b2450,#2b1b5e);box-shadow:0 30px 45px #000a;transform:perspective(900px) rotateX(5deg);transition:.3s}
-.slide:hover{transform:perspective(900px) rotateX(0) translateY(-6px)}.slide h3{margin:0;color:#5eead4}
-header{display:flex;justify-content:space-between;align-items:center;gap:12px}header a{color:#5eead4}.sub{margin-top:-18px;opacity:.8}
-.row{grid-template-columns:repeat(4,1fr)}.names{font-size:13px;opacity:.75}
 .chips button{font-size:13px;font-weight:400;padding:6px 12px;margin:0 8px 14px 0;background:#ffffff1c;color:#fff;box-shadow:none}
-@media(max-width:600px){.row{grid-template-columns:1fr 1fr}.names{display:none}}
-.login{max-width:400px;padding-top:12vh}.login button{width:100%}.err{color:#fda4af}
-#more{font-size:24px;line-height:1}dialog{width:min(340px,92vw);border:1px solid #ffffff30;border-radius:18px;background:#1b2450;color:#fff;box-shadow:0 30px 60px #000c}
+#more{font-size:24px;line-height:1}.login{max-width:400px;padding-top:12vh}.login button{width:100%}.err{color:#fda4af}
+.holder{position:relative;width:100%;aspect-ratio:16/9;margin:26px 0;box-shadow:0 30px 45px #000a;border-radius:14px}
+.stage{position:absolute;left:0;top:0;width:960px;height:540px;transform-origin:0 0;overflow:hidden;border-radius:14px}
+#prog{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);width:min(520px,92vw);padding:14px 18px;border-radius:16px;background:#141a3f;border:1px solid #ffffff30;box-shadow:0 20px 50px #000c;z-index:20}
+#prog .top{display:flex;justify-content:space-between;font-size:14px}#bar{height:12px;margin-top:8px;border-radius:8px;background:#ffffff22;overflow:hidden}
+#fill{display:block;height:100%;width:0;border-radius:8px;background:linear-gradient(90deg,#5eead4,#8ea2ff);transition:width .25s}
+dialog{width:min(340px,92vw);border:1px solid #ffffff30;border-radius:18px;background:#1b2450;color:#fff;box-shadow:0 30px 60px #000c}
 dialog::backdrop{background:#000a}dialog button{display:block;width:100%;margin:0 0 14px}dialog .plain{background:#ffffff22;color:#fff;box-shadow:none}
-@media print{body{background:#fff;color:#000}header,.sub,.panel,dialog{display:none}.slide{background:#fff;color:#000;box-shadow:none;transform:none;border:1px solid #999;break-inside:avoid;break-after:page;min-height:160mm;margin:0}.slide h3{color:#1e3a8a}}
+@page{size:A4 landscape;margin:10mm}
+@media(max-width:600px){.row{grid-template-columns:1fr 1fr}.names{display:none}}
+@media print{*{-webkit-print-color-adjust:exact;print-color-adjust:exact}body{background:#fff}main{max-width:none;padding:0}header,.sub,.panel,dialog,#prog{display:none}
+.holder{width:960px;height:540px;aspect-ratio:auto;margin:0 auto;box-shadow:none;break-after:page}.stage{transform:none!important}}
 </style></head><body><main>
 <header><h1>AI Slide Maker</h1><a href="/logout">Log out</a></header>
 <p class="sub">Professional presentations in English or Bangla, ready for PowerPoint.</p><div class="panel">
@@ -267,40 +291,109 @@ dialog::backdrop{background:#000a}dialog button{display:block;width:100%;margin:
 <div class="chips"><button type="button">Climate change for Class 10</button><button type="button">Startup pitch for a food delivery app</button><button type="button">Video editing portfolio</button></div>
 <button id="make">Create slides</button><button id="more" type="button" aria-label="Export options" hidden>&#8943;</button><p id="status"></p></div>
 <div id="preview"></div>
+<div id="prog" hidden><div class="top"><span id="stage-label">Starting...</span><b id="pct">0%</b></div><div id="bar"><i id="fill"></i></div></div>
 <dialog id="menu"><h3>Export presentation</h3><button id="save">PowerPoint (.pptx)</button><button id="pdf">PDF (.pdf)</button>
-<button id="xlsx">Excel (.xlsx)</button><button id="print">Print</button><button id="close" class="plain">Close</button></dialog></main><script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+<button id="xlsx">Excel (.xlsx)</button><button id="print">Print</button><button id="close" class="plain">Close</button></dialog>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script>
-const $=i=>document.getElementById(i);let deck;
-async function post(url,data){const r=await fetch(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(data)});
-if(r.status===401){location.href="/login";throw Error("Please log in again.")}
-if(!r.ok){const e=await r.json().catch(()=>({}));throw Error(e.error||"Server error "+r.status)}return r}
-async function run(btn,msg,job){btn.disabled=true;$("status").textContent=msg;try{await job();$("status").textContent="Done."}catch(e){$("status").textContent=e.message}btn.disabled=false}
-document.querySelectorAll(".chips button").forEach(b=>b.onclick=()=>$("prompt").value=b.textContent);
-$("make").onclick=()=>run($("make"),"Creating slides...",async()=>{
-const data={};["type","lang","count","prompt"].forEach(k=>data[k]=$(k).value);
-deck=await(await post("/api/generate",data)).json();$("preview").textContent="";
-for(const s of [{title:deck.title,bullets:[deck.subtitle]},...deck.slides]){const d=document.createElement("section");d.className="slide";
-const h=document.createElement("h3");h.textContent=s.title;d.append(h);for(const b of s.bullets){const p=document.createElement("p");p.textContent=b;d.append(p)}$("preview").append(d)}
-$("more").hidden=false});
-$("save").onclick=()=>run($("save"),"Preparing PowerPoint...",async()=>{
-const r=await post("/api/download",{deck,theme:$("theme").value});
-const a=document.createElement("a");a.href=URL.createObjectURL(await r.blob());a.download="presentation.pptx";a.click()});
+const $=i=>document.getElementById(i);
+const THEMES=__THEMEJSON__;
+const PX=72,BN=/[\u0980-\u09ff]/;
+const EMO="'Segoe UI Emoji','Apple Color Emoji','Noto Color Emoji',sans-serif";
+let deck=null,imgs=[];
 
+/* progress */
+let cur=0,crawler;
+function setP(v,label){cur=Math.max(cur,v);$("fill").style.width=cur+"%";$("pct").textContent=Math.round(cur)+"%";if(label)$("stage-label").textContent=label}
+function crawl(limit){clearInterval(crawler);crawler=setInterval(()=>{if(cur<limit)setP(cur+Math.max(.3,(limit-cur)*.04))},300)}
+function startP(label){clearInterval(crawler);cur=0;setP(0,label);$("prog").hidden=false}
+function endP(){clearInterval(crawler);setP(100,"Done");setTimeout(()=>{$("prog").hidden=true},900)}
+async function task(btn,label,limit,job){
+  btn.disabled=true;$("status").textContent="";startP(label);if(limit)crawl(limit);
+  try{await job();endP()}catch(e){clearInterval(crawler);$("prog").hidden=true;$("status").textContent=e.message}
+  btn.disabled=false}
+async function post(url,data){const r=await fetch(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(data)});
+  if(r.status===401){location.href="/login";throw Error("Please log in again.")}
+  if(!r.ok){const e=await r.json().catch(()=>({}));throw Error(e.error||"Server error "+r.status)}return r}
+
+/* slides: same geometry as the PowerPoint file (1 inch = 72px, 1pt = 1px) */
+const fam=(t,head)=>BN.test(t)?"Kalpurush,'Hind Siliguri',sans-serif":(head?"Georgia,serif":"'Segoe UI',Poppins,sans-serif");
+function slideEl(item,i,t){
+  const [bg1,bg2,card,acc,ink]=t.map(c=>"#"+c),cover=i===0;
+  const st=document.createElement("div");st.className="stage";st.style.background=`linear-gradient(135deg,${bg1},${bg2})`;st.style.color=ink;
+  const shadow="0 10px 24px rgba(0,0,0,.38)";
+  const box=(x,y,w,h,css={})=>{const d=document.createElement("div");
+    Object.assign(d.style,{position:"absolute",left:x*PX+"px",top:y*PX+"px",width:w*PX+"px",height:h*PX+"px"},css);st.append(d);return d};
+  const txt=(x,y,w,h,lines,size,o={})=>{
+    const d=box(x,y,w,h,{padding:"3.6px 7.2px",overflow:"hidden",fontSize:size+"px",lineHeight:"1.2",display:"flex",flexDirection:"column",
+      justifyContent:o.mid?"center":"flex-start",fontWeight:o.bold?"700":"400"});
+    lines.forEach(l=>{const p=document.createElement("div");p.textContent=l;p.style.fontFamily=fam(l,o.head);p.style.marginBottom=(o.gap||0)+"px";d.append(p)})};
+  const badge=(x,y,d,size)=>{const b=box(x,y,d,d,{borderRadius:"50%",background:acc,color:bg1,boxShadow:shadow,display:"flex",alignItems:"center",justifyContent:"center",fontSize:size+"px",fontFamily:EMO});b.textContent=item.emoji||"\u2728"};
+  const visual=(x,y,w,h)=>{const v=box(x,y,w,h,{boxShadow:shadow,overflow:"hidden"});
+    if(imgs[i]){const im=document.createElement("img");im.src=imgs[i];im.style.cssText="width:100%;height:100%;object-fit:cover;display:block";v.append(im)}
+    else{Object.assign(v.style,{background:card,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"96px",fontFamily:EMO,borderRadius:"29px"});v.textContent=item.emoji||"\u2728"}};
+  if(cover){
+    badge(.8,.8,1,40);txt(.8,1.9,6.4,2.4,[item.title],40,{bold:1,head:1,mid:1});
+    box(.9,4.45,2.2,.12,{background:acc,borderRadius:"6px",boxShadow:shadow});txt(.8,4.8,6.4,1.5,[item.sub||""],20);visual(7.5,.9,5,5.7);
+  }else{
+    const b=item.bullets.slice(0,6);
+    txt(1.8,.45,6,1.1,[item.title],30,{bold:1,head:1,mid:1});badge(.7,.55,.9,28);
+    box(.7,1.9,7,5,{background:card,borderRadius:"29px",boxShadow:shadow});
+    txt(1,2.2,6.4,4.4,b.map(x=>"\u2022 "+x),b.length>=5?17:20,{gap:10});visual(8.1,1.9,4.5,5);
+  }
+  return st}
+function fit(){document.querySelectorAll(".holder").forEach(h=>{h.firstChild.style.transform=`scale(${h.clientWidth/960})`})}
+addEventListener("resize",fit);
+function render(){
+  const box=$("preview");box.textContent="";if(!deck)return;
+  const t=THEMES[$("theme").value];
+  [{title:deck.title,sub:deck.subtitle,emoji:deck.emoji},...deck.slides].forEach((item,i)=>{
+    const h=document.createElement("div");h.className="holder";h.append(slideEl(item,i,t));box.append(h)});
+  fit();$("more").hidden=false}
+$("theme").onchange=render;
+
+/* create */
+async function loadImg(q,t){try{const r=await fetch("/api/photo?q="+encodeURIComponent(q)+"&t="+encodeURIComponent(t));
+  return r.ok?URL.createObjectURL(await r.blob()):null}catch(e){return null}}
+document.querySelectorAll(".chips button").forEach(b=>b.onclick=()=>$("prompt").value=b.textContent);
+$("make").onclick=()=>{
+  const data={};["type","lang","count","prompt"].forEach(k=>data[k]=$(k).value);
+  if(!data.prompt.trim())return $("status").textContent="Please write a prompt first.";
+  task($("make"),"Writing your presentation...",34,async()=>{
+    const d=await(await post("/api/generate",data)).json();
+    if(!d||!Array.isArray(d.slides))throw Error("The AI reply was not valid. Please try again.");
+    d.title=String(d.title||"");d.subtitle=String(d.subtitle||"");d.image=String(d.image||"");
+    d.slides=d.slides.slice(0,12).map(s=>({title:String(s.title||""),emoji:String(s.emoji||"\u2728"),image:String(s.image||""),bullets:(s.bullets||[]).slice(0,6).map(String)}));
+    const jobs=[[d.image,""],...d.slides.map(s=>[s.image,d.image])];imgs=new Array(jobs.length).fill(null);
+    setP(38,"Finding pictures 0/"+jobs.length);let done=0,next=0;
+    await Promise.all([0,1,2,3].map(async()=>{while(next<jobs.length){const k=next++;imgs[k]=await loadImg(...jobs[k]);
+      done++;setP(38+done/jobs.length*58,"Finding pictures "+done+"/"+jobs.length)}}));
+    deck=d;setP(98,"Designing slides...");render();
+    if(imgs.every(x=>!x))$("status").textContent="No photos found. Add PEXELS_API_KEY in Vercel for real pictures; emoji cards are used instead."})};
+
+/* export */
 function save(blob,name){const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;a.click()}
 $("more").onclick=()=>$("menu").showModal();
 $("close").onclick=()=>$("menu").close();
 $("menu").addEventListener("click",e=>{if(e.target.tagName==="BUTTON")$("menu").close()});
 $("print").onclick=()=>setTimeout(()=>window.print(),100);
-$("xlsx").onclick=()=>run($("more"),"Preparing Excel...",async()=>save(await(await post("/api/excel",{deck})).blob(),"presentation.xlsx"));
-$("pdf").onclick=()=>run($("more"),"Preparing PDF...",async()=>{
-await document.fonts.ready;const pdf=new jspdf.jsPDF({orientation:"landscape",unit:"mm",format:"a4"});
-const list=[...document.querySelectorAll(".slide")];
-for(let i=0;i<list.length;i++){const c=await html2canvas(list[i],{scale:2,onclone:(doc,el)=>{el.style.transform="none";el.style.transition="none";el.style.boxShadow="none"}});
-const k=Math.min(277/c.width,190/c.height),w=c.width*k,h=c.height*k;if(i)pdf.addPage();
-pdf.addImage(c.toDataURL("image/jpeg",.92),"JPEG",(297-w)/2,(210-h)/2,w,h)}
-pdf.save("presentation.pdf")});
-</script></body></html>"""
+$("save").onclick=()=>task($("more"),"Building PowerPoint...",92,async()=>save(await(await post("/api/download",{deck,theme:$("theme").value})).blob(),"presentation.pptx"));
+$("xlsx").onclick=()=>task($("more"),"Building Excel...",92,async()=>save(await(await post("/api/excel",{deck})).blob(),"presentation.xlsx"));
+$("pdf").onclick=()=>task($("more"),"Preparing PDF...",0,async()=>{
+  await document.fonts.ready;
+  const list=[...document.querySelectorAll(".stage")],pdf=new jspdf.jsPDF({orientation:"landscape",unit:"mm",format:[297,167.0625]});
+  const hold=document.createElement("div");hold.style.cssText="position:fixed;left:-10000px;top:0;width:960px;height:540px";document.body.append(hold);
+  try{for(let i=0;i<list.length;i++){
+    setP(i/list.length*96,"PDF page "+(i+1)+"/"+list.length);
+    const c=list[i].cloneNode(true);c.style.transform="none";c.style.borderRadius="0";hold.replaceChildren(c);
+    const cv=await html2canvas(c,{scale:2,useCORS:true,backgroundColor:null});
+    if(i)pdf.addPage([297,167.0625],"landscape");pdf.addImage(cv.toDataURL("image/jpeg",.92),"JPEG",0,0,297,167.0625)}
+  }finally{hold.remove()}
+  pdf.save("presentation.pdf")});
+</script></body></html>
+"""
 
 def login_page(error=""):
     head = PAGE[:PAGE.index("<body>")]
@@ -329,7 +422,9 @@ def logout():
 def home():
     if not allowed():
         return redirect("/login")
-    return PAGE.replace("__TYPES__", "".join(f"<option>{t}</option>" for t in TYPES)).replace("__THEMES__", "".join(f"<option>{t}</option>" for t in THEMES))
+    return (PAGE.replace("__TYPES__", "".join(f"<option>{t}</option>" for t in TYPES))
+                .replace("__THEMES__", "".join(f"<option>{t}</option>" for t in THEMES))
+                .replace("__THEMEJSON__", json.dumps(THEMES)))
 
 if __name__ == "__main__":
     app.run(debug=False)
