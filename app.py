@@ -1,6 +1,7 @@
 """AI Slide Maker (Flask). Env: GEMINI_API_KEY, PEXELS_API_KEY (photos), optional MASTER_USER / MASTER_PASS.
 Local: pip install -r requirements.txt && python app.py"""
-import hashlib, hmac, io, json, os, re
+import hashlib, hmac, io, json, os, re, secrets, tempfile, time
+from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 
@@ -177,12 +178,147 @@ def build(deck, theme):
 def allowed():
     return session.get("ok") is True
 
+# ---------- accounts (Upstash/Vercel Redis if configured, else a temporary local file) ----------
+RURL = os.getenv("UPSTASH_REDIS_REST_URL") or os.getenv("KV_REST_API_URL")
+RTOK = os.getenv("UPSTASH_REDIS_REST_TOKEN") or os.getenv("KV_REST_API_TOKEN")
+PERSISTENT = bool(RURL and RTOK)
+LOCAL_DB = os.path.join(tempfile.gettempdir(), "slide_users.json")
+
+def _local():
+    try:
+        with open(LOCAL_DB, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+def _redis(*cmd):
+    r = requests.post(RURL, headers={"Authorization": f"Bearer {RTOK}"}, json=list(cmd), timeout=8)
+    r.raise_for_status()
+    return r.json().get("result")
+
+def users_all():
+    if PERSISTENT:
+        flat = _redis("HGETALL", "slide:users") or []
+        return {flat[i]: json.loads(flat[i + 1]) for i in range(0, len(flat), 2)}
+    return _local()
+
+def user_get(name):
+    if not name:
+        return None
+    if PERSISTENT:
+        raw = _redis("HGET", "slide:users", name)
+        return json.loads(raw) if raw else None
+    return _local().get(name)
+
+def user_put(name, rec):
+    if PERSISTENT:
+        _redis("HSET", "slide:users", name, json.dumps(rec))
+    else:
+        db = _local()
+        db[name] = rec
+        with open(LOCAL_DB, "w", encoding="utf-8") as f:
+            json.dump(db, f)
+
+def user_del(name):
+    if PERSISTENT:
+        _redis("HDEL", "slide:users", name)
+    else:
+        db = _local()
+        db.pop(name, None)
+        with open(LOCAL_DB, "w", encoding="utf-8") as f:
+            json.dump(db, f)
+
+def hash_pw(pw, salt):
+    return hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), 200_000).hex()
+
+def check_pw(pw, rec):
+    return hmac.compare_digest(hash_pw(pw, rec["salt"]), rec["hash"])
+
+def admin_only():
+    return session.get("ok") is True and session.get("admin") is True
+
+def acc_reply(**extra):
+    return jsonify(users=sorted(users_all()), persistent=PERSISTENT, **extra)
+
+@app.get("/api/accounts")
+def accounts_list():
+    if not admin_only():
+        return jsonify(error="Not allowed."), 403
+    try:
+        return acc_reply()
+    except Exception:
+        return jsonify(error="Could not read accounts. Please try again.", users=[], persistent=PERSISTENT), 502
+
+@app.post("/api/accounts")
+def accounts_add():
+    if not admin_only():
+        return jsonify(error="Not allowed."), 403
+    d = request.get_json(silent=True) or {}
+    name, pw = str(d.get("username", "")).strip().lower(), str(d.get("password", ""))
+    try:
+        if not re.fullmatch(r"[a-z0-9_.-]{3,30}", name):
+            return acc_reply(error="Username: 3-30 letters, numbers, dot, dash or underscore.")
+        if len(pw) < 6:
+            return acc_reply(error="Password must be at least 6 characters.")
+        if name == USER.lower() or user_get(name):
+            return acc_reply(error="That username already exists.")
+        salt = secrets.token_hex(16)
+        user_put(name, {"salt": salt, "hash": hash_pw(pw, salt), "created": int(time.time())})
+        return acc_reply(message=f"Account '{name}' created.")
+    except Exception:
+        return jsonify(error="Could not save the account. Please try again.", users=[], persistent=PERSISTENT), 502
+
+@app.post("/api/accounts/delete")
+def accounts_delete():
+    if not admin_only():
+        return jsonify(error="Not allowed."), 403
+    name = str((request.get_json(silent=True) or {}).get("username", "")).strip().lower()
+    try:
+        user_del(name)
+        return acc_reply(message=f"Account '{name}' removed.")
+    except Exception:
+        return jsonify(error="Could not remove the account. Please try again.", users=[], persistent=PERSISTENT), 502
+
+# ---------- friendly errors (never show provider names or raw API text) ----------
+def next_pacific_midnight():
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo("America/Los_Angeles")
+    except Exception:
+        tz = timezone(timedelta(hours=-8))
+    nxt = (datetime.now(tz) + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return nxt.astimezone(timezone.utc)
+
+def friendly(body, status):
+    """Return (json_body, http_status) that is safe to show to users."""
+    app.logger.error("AI error %s: %s", status, json.dumps(body)[:500])
+    if status == 429:
+        daily, delay = False, None
+        for det in (body.get("error", {}).get("details") or []) if isinstance(body, dict) else []:
+            kind = str(det.get("@type", ""))
+            if kind.endswith("QuotaFailure"):
+                for v in det.get("violations", []):
+                    if "PerDay" in f"{v.get('quotaId', '')}{v.get('quotaMetric', '')}":
+                        daily = True
+            if kind.endswith("RetryInfo"):
+                m = re.match(r"([\d.]+)s", str(det.get("retryDelay", "")))
+                delay = float(m.group(1)) if m else None
+        when = next_pacific_midnight() if daily else datetime.now(timezone.utc) + timedelta(seconds=delay or 60)
+        return {"code": "limit", "daily": daily, "reset_at": when.isoformat(),
+                "error": "You have reached your usage limit."}, 429
+    if status in (500, 502, 503, 504, 0):
+        return {"code": "busy", "error": "Server issue: the AI service is very busy right now. Please try again in a minute."}, 503
+    if status in (401, 403):
+        return {"code": "config", "error": "The service is not set up correctly. Please contact the admin."}, 502
+    return {"code": "error", "error": "Something went wrong on the server. Please try again."}, 502
+
 def ask_gemini(key, system, ask):
     """Try each model quickly; use low thinking so replies stay fast."""
     models = [m for m in (os.getenv("GEMINI_MODEL"), "gemini-3.8-flash", "gemini-4-hydrogen") if m]
     body, status = {}, 0
     for model in dict.fromkeys(models):
-        for thinking in (True, False):
+        tries = 0
+        for thinking in (True, True, True, False):
             cfg = {"responseMimeType": "application/json", "maxOutputTokens": 6000}
             if thinking:
                 cfg["thinkingConfig"] = {"thinkingLevel": "low"}
@@ -201,6 +337,10 @@ def ask_gemini(key, system, ask):
                 return body, 200
             if status == 400 and thinking:
                 continue  # this model may not accept thinkingConfig: retry without it
+            if status in (500, 502, 503) and tries < 2:
+                tries += 1  # Google is busy: wait a moment, then try this model again
+                time.sleep(3)
+                continue
             break
         if status == 429:
             break
@@ -211,9 +351,16 @@ def generate():
     if not allowed():
         return jsonify(error="Please log in again."), 401
     d = request.get_json()
+    if not session.get("admin"):
+        try:
+            if not user_get(session.get("user", "")):
+                session.clear()
+                return jsonify(error="Please log in again."), 401
+        except Exception:
+            pass
     key = os.getenv("GEMINI_API_KEY")
     if not key:
-        return jsonify(error="GEMINI_API_KEY is not set."), 500
+        return jsonify(code="config", error="The service is not set up correctly. Please contact the admin."), 500
     n = min(12, max(3, int(d.get("count") or 6)))
     system = ('Write a natural, specific presentation, like an experienced human teacher or consultant. '
               'Vary slide titles; avoid cliches. Do not invent statistics. Reply with JSON only: '
@@ -223,15 +370,14 @@ def generate():
     try:
         ask = f"Type: {d.get('type')}\nSuggested flow: {TYPES.get(d.get('type'), '')}\nLanguage: {language(d)} (write title, subtitle and bullets only in this language)\nContent slides: {n}\nRequest: {str(d.get('prompt'))[:2000]}"
         body, status = ask_gemini(key, system, ask)
-        if status == 429:
-            return jsonify(error="Free limit reached. Please try again in a few minutes."), 429
         if status != 200:
-            msg = body.get("error", {}).get("message", "") if isinstance(body, dict) else ""
-            return jsonify(error=f"Gemini is not responding ({status}). {msg}".strip()), 502
+            out, code = friendly(body, status)
+            return jsonify(out), code
         t = "".join(p.get("text", "") for p in body["candidates"][0]["content"]["parts"] if not p.get("thought"))
         return jsonify(json.loads(t[t.find("{"):t.rfind("}") + 1]))
     except Exception as e:
-        return jsonify(error=f"Could not create slides: {e}"), 502
+        app.logger.exception("generate failed")
+        return jsonify(code="error", error="The AI reply could not be understood. Please try again."), 502
 
 @app.get("/api/photo")
 def photo_route():
@@ -287,7 +433,10 @@ PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <style>
 *{box-sizing:border-box}body{margin:0;min-height:100vh;color:#f4f7ff;background:radial-gradient(circle at 20% 0,#3b2a8c,#0b1026 60%);font:16px/1.6 Poppins,Kalpurush,'Hind Siliguri',sans-serif}
 main{max-width:960px;margin:auto;padding:30px 16px}h1{font-size:2.4rem;text-shadow:0 2px 0 #5b4bc4,0 4px 0 #3b2a8c,0 12px 20px #0009}
-header{display:flex;justify-content:space-between;align-items:center;gap:12px}header a{color:#5eead4}.sub{margin-top:-18px;opacity:.8}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px}.tools{display:flex;align-items:center;gap:10px}#me{font-size:14px;opacity:.8}
+.icon{display:inline-flex;align-items:center;justify-content:center;width:42px;height:42px;padding:0;margin:0;border-radius:50%;background:#ffffff1c;color:#fff;border:1px solid #ffffff30;box-shadow:0 6px 14px #0006;cursor:pointer;text-decoration:none}
+.icon:hover{background:#ffffff33}.icon:active{transform:none;box-shadow:0 2px 6px #0006}
+.sub{margin-top:-18px;opacity:.8}
 .panel{background:#ffffff14;border:1px solid #ffffff30;border-radius:20px;padding:20px;box-shadow:0 24px 50px #0008,inset 0 1px 0 #fff4}
 .row{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.names{font-size:13px;opacity:.75}
 input,select,textarea{width:100%;font:inherit;padding:10px;margin-bottom:12px;border-radius:10px;border:1px solid #ffffff30;background:#10173a;color:#fff}
@@ -297,17 +446,26 @@ button:active{transform:translateY(4px);box-shadow:0 2px 0 #148f7d}button:disabl
 #more{font-size:24px;line-height:1}.login{max-width:400px;padding-top:12vh}.login button{width:100%}.err{color:#fda4af}
 .holder{position:relative;width:100%;aspect-ratio:16/9;margin:26px 0;box-shadow:0 30px 45px #000a;border-radius:14px}
 .stage{position:absolute;left:0;top:0;width:960px;height:540px;transform-origin:0 0;overflow:hidden;border-radius:14px}
-#prog{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);width:min(520px,92vw);padding:14px 18px;border-radius:16px;background:#141a3f;border:1px solid #ffffff30;box-shadow:0 20px 50px #000c;z-index:20}
-#prog .top{display:flex;justify-content:space-between;font-size:14px}#bar{height:12px;margin-top:8px;border-radius:8px;background:#ffffff22;overflow:hidden}
+#prog{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);width:min(520px,92vw);padding:12px 14px 14px 18px;border-radius:16px;background:#141a3f;border:1px solid #ffffff30;box-shadow:0 20px 50px #000c;z-index:20}
+#prog .top{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:14px}#prog .top b{margin-left:auto}
+#cancel{width:30px;height:30px;padding:0;margin:0;border-radius:50%;background:#ffffff22;color:#fff;box-shadow:none;font-size:15px;line-height:1}#cancel:hover{background:#f43f5e}
+#bar{height:12px;margin-top:8px;border-radius:8px;background:#ffffff22;overflow:hidden}
 #fill{display:block;height:100%;width:0;border-radius:8px;background:linear-gradient(90deg,#5eead4,#8ea2ff);transition:width .25s}
-dialog{width:min(340px,92vw);border:1px solid #ffffff30;border-radius:18px;background:#1b2450;color:#fff;box-shadow:0 30px 60px #000c}
+dialog{width:min(380px,92vw);border:1px solid #ffffff30;border-radius:18px;background:#1b2450;color:#fff;box-shadow:0 30px 60px #000c}
 dialog::backdrop{background:#000a}dialog button{display:block;width:100%;margin:0 0 14px}dialog .plain{background:#ffffff22;color:#fff;box-shadow:none}
+#pop{text-align:center}#pop p{margin:6px 0 18px}#popicon{width:64px;height:64px;margin:0 auto 8px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:32px;font-weight:700}
+.k-ok{background:#16a34a}.k-err{background:#e11d48}.k-wait{background:#d97706}
+#accs div{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-top:1px solid #ffffff22;font-size:14px}
+#accs button{display:inline-block;width:auto;margin:0;padding:4px 10px;font-size:12px;background:#e11d48;color:#fff;box-shadow:none}
+#accmsg{font-size:13px;margin:0 0 10px}
 @page{size:A4 landscape;margin:10mm}
-@media(max-width:600px){.row{grid-template-columns:1fr 1fr}.names{display:none}}
+@media(max-width:600px){.row{grid-template-columns:1fr 1fr}.names{display:none}#me{display:none}}
 @media print{*{-webkit-print-color-adjust:exact;print-color-adjust:exact}body{background:#fff}main{max-width:none;padding:0}header,.sub,.panel,dialog,#prog{display:none}
 .holder{width:960px;height:540px;aspect-ratio:auto;margin:0 auto;box-shadow:none;break-after:page}.stage{transform:none!important}}
 </style></head><body><main>
-<header><h1>AI Slide Maker</h1><a href="/logout">Log out</a></header>
+<header><h1>AI Slide Maker</h1><div class="tools"><span id="me"></span>
+<button class="icon" id="addacc" title="Add account" aria-label="Add account" hidden><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg></button>
+<a class="icon" href="/logout" title="Log out" aria-label="Log out"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg></a></div></header>
 <p class="sub">Professional presentations in English or Bangla, ready for PowerPoint.</p><div class="panel">
 <div class="row names"><span>Presentation type</span><span>Theme</span><span>Language</span><span>Slides</span></div>
 <div class="row"><select id="type">__TYPES__</select>
@@ -316,32 +474,59 @@ dialog::backdrop{background:#000a}dialog button{display:block;width:100%;margin:
 <div class="chips"><button type="button">Climate change for Class 10</button><button type="button">Startup pitch for a food delivery app</button><button type="button">Video editing portfolio</button></div>
 <button id="make">Create slides</button><button id="more" type="button" aria-label="Export options" hidden>&#8943;</button><p id="status"></p></div>
 <div id="preview"></div>
-<div id="prog" hidden><div class="top"><span id="stage-label">Starting...</span><b id="pct">0%</b></div><div id="bar"><i id="fill"></i></div></div>
+<div id="prog" hidden><div class="top"><span id="stage-label">Starting...</span><b id="pct">0%</b><button id="cancel" type="button" title="Cancel" aria-label="Cancel">&#10005;</button></div><div id="bar"><i id="fill"></i></div></div>
 <dialog id="menu"><h3>Export presentation</h3><button id="save">PowerPoint (.pptx)</button><button id="pdf">PDF (.pdf)</button>
 <button id="xlsx">Excel (.xlsx)</button><button id="print">Print</button><button id="close" class="plain">Close</button></dialog>
+<dialog id="pop"><div id="popicon"></div><h3 id="poptitle"></h3><p id="popmsg"></p><button id="popok">OK</button></dialog>
+<dialog id="acc"><h3>Accounts</h3><input id="nu" placeholder="New username" autocomplete="off"><input id="np" type="password" placeholder="New password (min 6 characters)" autocomplete="new-password">
+<button id="mkacc">Create account</button><p id="accmsg"></p><div id="accs"></div><button id="accclose" class="plain" style="margin-top:14px">Close</button></dialog>
 </main>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script>
 const $=i=>document.getElementById(i);
-const THEMES=__THEMEJSON__;
+const THEMES=__THEMEJSON__,ADMIN=__ADMIN__,ME=__ME__;
 const PX=72,BN=/[\u0980-\u09ff]/;
 const EMO="'Segoe UI Emoji','Apple Color Emoji','Noto Color Emoji',sans-serif";
-let deck=null,imgs=[];
+let deck=null,imgs=[],ctl=null,cancelled=false;
+$("me").textContent=ME;$("addacc").hidden=!ADMIN;
+const aborted=()=>{if(cancelled)throw new DOMException("Cancelled","AbortError")};
+
+/* popup */
+function popup(kind,title,msg){$("popicon").className="k-"+kind;$("popicon").textContent=kind==="ok"?"\u2713":kind==="wait"?"\u23F3":"\u2715";
+  $("poptitle").textContent=title;$("popmsg").textContent=msg;$("pop").showModal()}
+$("popok").onclick=()=>$("pop").close();
+const when=iso=>new Date(iso).toLocaleString([],{weekday:"short",day:"numeric",month:"short",hour:"numeric",minute:"2-digit",timeZoneName:"short"});
+function explain(e){
+  if(e.code==="limit"){
+    const t=e.reset?when(e.reset):"";
+    return{kind:"wait",title:"Limit reached",msg:e.daily?
+      "You have already used your limit today."+(t?" You can create slides again on "+t+".":" Please try again tomorrow."):
+      "You are creating slides too quickly."+(t?" Please try again at "+t+".":" Please wait a minute and try again.")}}
+  return{kind:"err",title:e.code==="busy"?"Server is busy":"Could not finish",msg:e.message||"Something went wrong. Please try again."}}
 
 /* progress */
 let cur=0,crawler;
 function setP(v,label){cur=Math.max(cur,v);$("fill").style.width=cur+"%";$("pct").textContent=Math.round(cur)+"%";if(label)$("stage-label").textContent=label}
 function crawl(limit){clearInterval(crawler);crawler=setInterval(()=>{if(cur<limit)setP(cur+Math.max(.3,(limit-cur)*.04))},300)}
 function startP(label){clearInterval(crawler);cur=0;setP(0,label);$("prog").hidden=false}
-function endP(){clearInterval(crawler);setP(100,"Done");setTimeout(()=>{$("prog").hidden=true},900)}
-async function task(btn,label,limit,job){
-  btn.disabled=true;$("status").textContent="";startP(label);if(limit)crawl(limit);
-  try{await job();endP()}catch(e){clearInterval(crawler);$("prog").hidden=true;$("status").textContent=e.message}
+function endP(){clearInterval(crawler);setP(100,"Done");$("prog").hidden=true}
+async function task(btn,label,limit,job,okTitle,okMsg){
+  btn.disabled=true;$("status").textContent="";cancelled=false;ctl=new AbortController();startP(label);if(limit)crawl(limit);
+  try{const note=await job();endP();popup("ok",okTitle,okMsg+(note?" "+note:""))}
+  catch(e){clearInterval(crawler);$("prog").hidden=true;
+    if(cancelled||e.name==="AbortError")$("status").textContent="Cancelled.";
+    else{const m=explain(e);popup(m.kind,m.title,m.msg)}}
   btn.disabled=false}
-async function post(url,data){const r=await fetch(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(data)});
+$("cancel").onclick=()=>{cancelled=true;if(ctl)ctl.abort();clearInterval(crawler);$("prog").hidden=true};
+async function post(url,data){
+  let r;try{r=await fetch(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(data),signal:ctl?ctl.signal:undefined})}
+  catch(e){if(e.name==="AbortError")throw e;const x=Error("Could not reach the server. Please check your internet connection and try again.");x.code="net";throw x}
   if(r.status===401){location.href="/login";throw Error("Please log in again.")}
-  if(!r.ok){const e=await r.json().catch(()=>({}));throw Error(e.error||"Server error "+r.status)}return r}
+  if(!r.ok){const j=await r.json().catch(()=>null);
+    const x=Error((j&&j.error)||(r.status===504?"The server took too long to respond. Please try again.":"Server issue ("+r.status+"). Please try again in a moment."));
+    x.code=j&&j.code;x.reset=j&&j.reset_at;x.daily=j&&j.daily;throw x}
+  return r}
 
 /* slides: same geometry as the PowerPoint file (1 inch = 72px, 1pt = 1px) */
 const fam=(t,head)=>BN.test(t)?"Kalpurush,'Hind Siliguri',sans-serif":(head?"Georgia,serif":"'Segoe UI',Poppins,sans-serif");
@@ -380,7 +565,7 @@ function render(){
 $("theme").onchange=render;
 
 /* create */
-async function loadImg(q,t){try{const r=await fetch("/api/photo?q="+encodeURIComponent(q)+"&t="+encodeURIComponent(t));
+async function loadImg(q,t){try{const r=await fetch("/api/photo?q="+encodeURIComponent(q)+"&t="+encodeURIComponent(t),{signal:ctl.signal});
   return r.ok?URL.createObjectURL(await r.blob()):null}catch(e){return null}}
 document.querySelectorAll(".chips button").forEach(b=>b.onclick=()=>$("prompt").value=b.textContent);
 $("make").onclick=()=>{
@@ -388,15 +573,16 @@ $("make").onclick=()=>{
   if(!data.prompt.trim())return $("status").textContent="Please write a prompt first.";
   task($("make"),"Writing your presentation...",34,async()=>{
     const d=await(await post("/api/generate",data)).json();
-    if(!d||!Array.isArray(d.slides))throw Error("The AI reply was not valid. Please try again.");
+    if(!d||!Array.isArray(d.slides)||!d.slides.length){const x=Error("The AI reply could not be understood. Please try again.");throw x}
     d.title=String(d.title||"");d.subtitle=String(d.subtitle||"");d.image=String(d.image||"");
     d.slides=d.slides.slice(0,12).map(s=>({title:String(s.title||""),emoji:String(s.emoji||"\u2728"),image:String(s.image||""),bullets:(s.bullets||[]).slice(0,6).map(String)}));
     const jobs=[[d.image,""],...d.slides.map(s=>[s.image,d.image])];imgs=new Array(jobs.length).fill(null);
     setP(38,"Finding pictures 0/"+jobs.length);let done=0,next=0;
-    await Promise.all([0,1,2,3].map(async()=>{while(next<jobs.length){const k=next++;imgs[k]=await loadImg(...jobs[k]);
+    await Promise.all([0,1,2,3].map(async()=>{while(next<jobs.length&&!cancelled){const k=next++;imgs[k]=await loadImg(...jobs[k]);
       done++;setP(38+done/jobs.length*58,"Finding pictures "+done+"/"+jobs.length)}}));
-    deck=d;setP(98,"Designing slides...");render();
-    if(imgs.every(x=>!x))$("status").textContent="No photos found. Add PEXELS_API_KEY in Vercel for real pictures; emoji cards are used instead."})};
+    aborted();deck=d;setP(98,"Designing slides...");render();
+    return imgs.every(x=>!x)?"Pictures could not be loaded, so emoji cards were used.":""},
+    "Success!","Your presentation is ready. Check the slides below.")};
 
 /* export */
 function save(blob,name){const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;a.click()}
@@ -404,19 +590,35 @@ $("more").onclick=()=>$("menu").showModal();
 $("close").onclick=()=>$("menu").close();
 $("menu").addEventListener("click",e=>{if(e.target.tagName==="BUTTON")$("menu").close()});
 $("print").onclick=()=>setTimeout(()=>window.print(),100);
-$("save").onclick=()=>task($("more"),"Building PowerPoint...",92,async()=>save(await(await post("/api/download",{deck,theme:$("theme").value})).blob(),"presentation.pptx"));
-$("xlsx").onclick=()=>task($("more"),"Building Excel...",92,async()=>save(await(await post("/api/excel",{deck})).blob(),"presentation.xlsx"));
+$("save").onclick=()=>task($("more"),"Building PowerPoint...",92,async()=>save(await(await post("/api/download",{deck,theme:$("theme").value})).blob(),"presentation.pptx"),"Downloaded","Your PowerPoint file has been saved.");
+$("xlsx").onclick=()=>task($("more"),"Building Excel...",92,async()=>save(await(await post("/api/excel",{deck})).blob(),"presentation.xlsx"),"Downloaded","Your Excel file has been saved.");
 $("pdf").onclick=()=>task($("more"),"Preparing PDF...",0,async()=>{
   await document.fonts.ready;
   const list=[...document.querySelectorAll(".stage")],pdf=new jspdf.jsPDF({orientation:"landscape",unit:"mm",format:[297,167.0625]});
   const hold=document.createElement("div");hold.style.cssText="position:fixed;left:-10000px;top:0;width:960px;height:540px";document.body.append(hold);
   try{for(let i=0;i<list.length;i++){
-    setP(i/list.length*96,"PDF page "+(i+1)+"/"+list.length);
+    aborted();setP(i/list.length*96,"PDF page "+(i+1)+"/"+list.length);
     const c=list[i].cloneNode(true);c.style.transform="none";c.style.borderRadius="0";hold.replaceChildren(c);
     const cv=await html2canvas(c,{scale:2,useCORS:true,backgroundColor:null});
     if(i)pdf.addPage([297,167.0625],"landscape");pdf.addImage(cv.toDataURL("image/jpeg",.92),"JPEG",0,0,297,167.0625)}
   }finally{hold.remove()}
-  pdf.save("presentation.pdf")});
+  aborted();pdf.save("presentation.pdf")},"Downloaded","Your PDF file has been saved.");
+
+/* accounts (admin) */
+async function accCall(url,data){const r=await fetch(url,data?{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(data)}:{});
+  if(r.status===401||r.status===403){location.href="/login";return null}return r.json().catch(()=>({error:"Server issue. Please try again."}))}
+function accShow(j){
+  const list=$("accs");list.textContent="";
+  (j.users||[]).forEach(u=>{const row=document.createElement("div"),s=document.createElement("span"),b=document.createElement("button");
+    s.textContent=u;b.textContent="Remove";b.onclick=async()=>{if(!confirm("Remove account "+u+"?"))return;accShow(await accCall("/api/accounts/delete",{username:u}))};
+    row.append(s,b);list.append(row)});
+  if(!(j.users||[]).length)list.textContent="No extra accounts yet.";
+  $("accmsg").textContent=j.error||j.message||(j.persistent===false?"Note: accounts are stored temporarily. Connect Redis storage in Vercel to keep them permanently.":"");
+  $("accmsg").className=j.error?"err":""}
+$("addacc").onclick=async()=>{$("acc").showModal();accShow(await accCall("/api/accounts")||{})};
+$("accclose").onclick=()=>$("acc").close();
+$("mkacc").onclick=async()=>{const j=await accCall("/api/accounts",{username:$("nu").value,password:$("np").value});
+  if(!j)return;accShow(j);if(!j.error){$("nu").value="";$("np").value=""}};
 </script></body></html>
 """
 
@@ -431,10 +633,18 @@ def login_page(error=""):
 def login():
     if request.method == "GET":
         return login_page()
-    user = request.form.get("username", "").strip()
+    user = request.form.get("username", "").strip().lower()
     pw = request.form.get("password", "")
-    if hmac.compare_digest(user.encode(), USER.encode()) and hmac.compare_digest(pw.encode(), PASS.encode()):
-        session["ok"] = True
+    session.clear()
+    if hmac.compare_digest(user.encode(), USER.lower().encode()) and hmac.compare_digest(pw.encode(), PASS.encode()):
+        session.update(ok=True, user=user, admin=True)
+        return redirect("/")
+    try:
+        rec = user_get(user)
+    except Exception:
+        return login_page("Login is temporarily unavailable. Please try again."), 503
+    if rec and check_pw(pw, rec):
+        session.update(ok=True, user=user, admin=False)
         return redirect("/")
     return login_page("Wrong username or password."), 401
 
@@ -449,7 +659,9 @@ def home():
         return redirect("/login")
     return (PAGE.replace("__TYPES__", "".join(f"<option>{t}</option>" for t in TYPES))
                 .replace("__THEMES__", "".join(f"<option>{t}</option>" for t in THEMES))
-                .replace("__THEMEJSON__", json.dumps(THEMES)))
+                .replace("__THEMEJSON__", json.dumps(THEMES))
+                .replace("__ADMIN__", "true" if session.get("admin") else "false")
+                .replace("__ME__", json.dumps(session.get("user", ""))))
 
 if __name__ == "__main__":
     app.run(debug=False)
