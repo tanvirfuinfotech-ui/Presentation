@@ -529,6 +529,33 @@ button.mic.live .ring{border-color:#fb7185;animation:ringp 1.2s ease-out infinit
 @keyframes ringp{0%{transform:scale(.9);opacity:1}100%{transform:scale(1.45);opacity:0}}
 #micnote{min-height:1.4em;margin:-4px 0 10px;font-size:13px;color:#fda4af}
 @media(max-width:500px){button.mic{width:60px;height:60px}}
+#menu{width:min(470px,94vw);padding:22px}
+dialog{background:linear-gradient(150deg,#262e70,#141845);border-color:#ffffff33}
+dialog::backdrop{background:#000b;backdrop-filter:blur(4px)}
+dialog[open]{animation:dlg .38s cubic-bezier(.2,.9,.3,1.15)}
+@keyframes dlg{from{opacity:0;transform:perspective(900px) rotateX(-16deg) translateY(28px) scale(.93)}to{opacity:1;transform:none}}
+.dh{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:16px}.dh h3{margin:0;font-size:1.25rem}.dh p{margin:2px 0 0;font-size:13px;opacity:.7}
+dialog button.x{display:grid;place-items:center;width:34px;height:34px;margin:0;padding:0;border-radius:50%;background:#ffffff22;color:#fff;box-shadow:none;font-size:14px}
+dialog button.x:hover{background:#f43f5e}
+.fmt{display:grid;grid-template-columns:1fr 1fr;gap:16px;perspective:900px}
+dialog button.tile{margin:0;padding:18px 10px 14px;display:flex;flex-direction:column;align-items:center;gap:6px;color:#fff;font:700 15px Poppins,sans-serif;text-align:center;
+ background:linear-gradient(160deg,#ffffff1f,#ffffff08);border:1px solid #ffffff2a;border-radius:22px;box-shadow:0 12px 22px #0007,inset 0 1px 0 #fff3;transition:transform .2s,box-shadow .2s}
+dialog button.tile small{font:400 11.5px Poppins,sans-serif;opacity:.7}
+dialog button.tile:hover{transform:translateY(-5px);box-shadow:0 20px 32px #000b,inset 0 1px 0 #fff4}dialog button.tile:active{transform:translateY(1px)}
+.ti{width:70px;height:70px;margin-bottom:8px;border-radius:22px;display:grid;place-items:center;background:var(--g);
+ box-shadow:0 7px 0 var(--d),0 16px 20px #0009,inset 0 3px 6px #ffffff88,inset 0 -6px 10px #0003;animation:bob 3.6s ease-in-out infinite}
+.ti svg{filter:drop-shadow(0 3px 3px #0004)}
+.ti-ppt{--g:linear-gradient(145deg,#ffb067,#e0522b);--d:#a63a1c}.ti-pdf{--g:linear-gradient(145deg,#ff8095,#d6244a);--d:#98183a;animation-delay:-.9s}
+.ti-xls{--g:linear-gradient(145deg,#5eea8f,#15803d);--d:#0e5a2a;animation-delay:-1.8s}.ti-prn{--g:linear-gradient(145deg,#7db8ff,#2563eb);--d:#1a45a8;animation-delay:-2.7s}
+@keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}
+.ti-ppt .b1,.ti-ppt .b2,.ti-ppt .b3{transform-box:fill-box;transform-origin:50% 100%;animation:grow 2.6s ease-in-out infinite}
+.ti-ppt .b2{animation-delay:.25s}.ti-ppt .b3{animation-delay:.5s}@keyframes grow{0%,100%{transform:scaleY(.6)}50%{transform:scaleY(1)}}
+.ti-pdf .scan{animation:scan 2.8s ease-in-out infinite;opacity:0}@keyframes scan{0%{transform:translateY(0);opacity:0}15%,80%{opacity:.4}100%{transform:translateY(20px);opacity:0}}
+.ti-xls .c{animation:cell 2.4s ease-in-out infinite}.ti-xls .c:nth-of-type(2){animation-delay:.15s}.ti-xls .c:nth-of-type(3){animation-delay:.3s}.ti-xls .c:nth-of-type(4){animation-delay:.45s}
+.ti-xls .c:nth-of-type(5){animation-delay:.6s}.ti-xls .c:nth-of-type(6){animation-delay:.75s}.ti-xls .c:nth-of-type(7){animation-delay:.9s}.ti-xls .c:nth-of-type(8){animation-delay:1.05s}.ti-xls .c:nth-of-type(9){animation-delay:1.2s}
+@keyframes cell{0%,100%{opacity:1}50%{opacity:.45}}
+.ti-prn .out{animation:slide 2.8s ease-in-out infinite}.ti-prn .paper{animation:slide 2.8s ease-in-out infinite reverse;opacity:.9}@keyframes slide{0%,100%{transform:translateY(-3px)}50%{transform:translateY(2px)}}
+#pop #popicon{animation:popin .5s cubic-bezier(.2,1.4,.4,1)}@keyframes popin{from{transform:scale(.3) rotate(-30deg);opacity:0}to{transform:none;opacity:1}}
 </style></head><body><main>
 <header class="top"><div class="tools"><span id="me"></span>
 <!--ADMIN--><button class="icon" id="addacc" title="Add account" aria-label="Add account"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg></button><!--/ADMIN-->
@@ -559,8 +586,13 @@ button.mic.live .ring{border-color:#fb7185;animation:ringp 1.2s ease-out infinit
 <span class="ptxt"><span id="ptitle">Creating your presentation</span> <span id="elapsed">0s</span></span><b id="pct">0%</b>
 <button id="cancel" type="button" title="Cancel" aria-label="Cancel">&#10005;</button></div>
 <div id="stage-label"></div><div id="bar"><i id="fill"></i></div></div>
-<dialog id="menu"><h3>Export presentation</h3><button id="save">PowerPoint (.pptx)</button><button id="pdf">PDF (.pdf)</button>
-<button id="xlsx">Excel (.xlsx)</button><button id="print">Print</button><button id="close" class="plain">Close</button></dialog>
+<dialog id="menu"><div class="dh"><div><h3>Export presentation</h3><p>Choose a format</p></div><button id="close" class="x" type="button" aria-label="Close">&#10005;</button></div>
+<div class="fmt">
+<button id="save" class="tile" type="button"><span class="ti ti-ppt"><svg viewBox="0 0 48 48" width="38" height="38"><rect x="6" y="8" width="36" height="26" rx="4" fill="#fff"/><rect class="b1" x="13" y="22" width="5" height="9" rx="1.5" fill="#e0522b"/><rect class="b2" x="21.5" y="17" width="5" height="14" rx="1.5" fill="#ff9a5a"/><rect class="b3" x="30" y="13" width="5" height="18" rx="1.5" fill="#e0522b"/><path d="M24 34v6M17 40h14" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg></span>PowerPoint<small>.pptx &middot; editable slides</small></button>
+<button id="pdf" class="tile" type="button"><span class="ti ti-pdf"><svg viewBox="0 0 48 48" width="38" height="38"><path d="M12 5h17l9 9v27a3 3 0 0 1-3 3H12a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3z" fill="#fff"/><path d="M29 5v9h9z" fill="#ffc2cd"/><rect x="15" y="21" width="18" height="3" rx="1.5" fill="#e11d48"/><rect x="15" y="28" width="14" height="3" rx="1.5" fill="#fda4af"/><rect x="15" y="35" width="16" height="3" rx="1.5" fill="#fda4af"/><rect class="scan" x="11" y="16" width="26" height="3" rx="1.5" fill="#e11d48"/></svg></span>PDF<small>.pdf &middot; share anywhere</small></button>
+<button id="xlsx" class="tile" type="button"><span class="ti ti-xls"><svg viewBox="0 0 48 48" width="38" height="38"><rect x="6" y="6" width="36" height="36" rx="5" fill="#fff"/><rect class="c" x="10" y="10" width="8" height="8" rx="2" fill="#15803d"/><rect class="c" x="20" y="10" width="8" height="8" rx="2" fill="#16a34a"/><rect class="c" x="30" y="10" width="8" height="8" rx="2" fill="#16a34a"/><rect class="c" x="10" y="20" width="8" height="8" rx="2" fill="#4ade80"/><rect class="c" x="20" y="20" width="8" height="8" rx="2" fill="#4ade80"/><rect class="c" x="30" y="20" width="8" height="8" rx="2" fill="#86efac"/><rect class="c" x="10" y="30" width="8" height="8" rx="2" fill="#86efac"/><rect class="c" x="20" y="30" width="8" height="8" rx="2" fill="#4ade80"/><rect class="c" x="30" y="30" width="8" height="8" rx="2" fill="#16a34a"/></svg></span>Excel<small>.xlsx &middot; text in a table</small></button>
+<button id="print" class="tile" type="button"><span class="ti ti-prn"><svg viewBox="0 0 48 48" width="38" height="38"><rect class="paper" x="14" y="5" width="20" height="15" rx="2" fill="#fff"/><rect x="5" y="18" width="38" height="17" rx="5" fill="#dbeafe"/><circle cx="36" cy="24" r="2" fill="#2563eb"/><rect class="out" x="13" y="29" width="22" height="14" rx="2" fill="#fff" stroke="#93c5fd" stroke-width="1.5"/><rect class="out" x="17" y="34" width="14" height="2.4" rx="1.2" fill="#60a5fa"/><rect class="out" x="17" y="38.5" width="10" height="2.4" rx="1.2" fill="#bfdbfe"/></svg></span>Print<small>Paper or Save as PDF</small></button>
+</div></dialog>
 <dialog id="pop"><div id="popicon"></div><h3 id="poptitle"></h3><p id="popmsg"></p><button id="popok">OK</button></dialog>
 <!--ADMIN--><dialog id="acc"><h3>Accounts</h3><input id="nu" placeholder="New username" autocomplete="off"><input id="np" type="password" placeholder="New password (min 6 characters)" autocomplete="new-password">
 <button id="mkacc">Create account</button><p id="accmsg"></p><div id="accs"></div><button id="accclose" class="plain" style="margin-top:14px">Close</button></dialog><!--/ADMIN-->
@@ -718,7 +750,7 @@ $("make").onclick=()=>{
 function save(blob,name){const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;a.click()}
 $("more").onclick=()=>$("menu").showModal();
 $("close").onclick=()=>$("menu").close();
-$("menu").addEventListener("click",e=>{if(e.target.tagName==="BUTTON")$("menu").close()});
+$("menu").addEventListener("click",e=>{if(e.target===$("menu")||e.target.closest("button.tile"))$("menu").close()});
 $("print").onclick=()=>setTimeout(()=>window.print(),100);
 $("save").onclick=()=>task($("more"),"Preparing your PowerPoint",92,async()=>save(await(await post("/api/download",{deck,theme:$("theme").value,noimg:!usePics})).blob(),"presentation.pptx"),"Downloaded","Your PowerPoint file has been saved.");
 $("xlsx").onclick=()=>task($("more"),"Preparing your Excel file",92,async()=>save(await(await post("/api/excel",{deck})).blob(),"presentation.xlsx"),"Downloaded","Your Excel file has been saved.");
