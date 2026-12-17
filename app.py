@@ -439,39 +439,74 @@ def friendly(body, status):
         return {"code": "config", "error": "The service is not set up correctly. Please contact the admin."}, 502
     return {"code": "error", "error": "Something went wrong on the server. Please try again."}, 502
 
-def ask_gemini(key, system, ask):
-    """Try each model quickly; use low thinking so replies stay fast."""
-    models = [m for m in (os.getenv("GEMINI_MODEL"), "gemini-3.8-flash", "gemini-4-hydrogen") if m]
+_FOUND = None
+
+def discover_models(key):
+    """Ask the API which models exist, so a renamed or extra model can still be used as a fallback."""
+    global _FOUND
+    if _FOUND is None:
+        _FOUND = []
+        try:
+            r = requests.get("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200",
+                             headers={"x-goog-api-key": key}, timeout=10)
+            skip = ("image", "tts", "audio", "live", "embed", "robotics", "vision", "computer", "learnlm", "gemma", "aqa", "imagen", "veo")
+            for m in r.json().get("models", []):
+                n = m.get("name", "").split("/")[-1]
+                if n.startswith("gemini") and "generateContent" in m.get("supportedGenerationMethods", []) and not any(x in n for x in skip):
+                    _FOUND.append(n)
+            _FOUND.sort(key=lambda n: ("preview" in n or "exp" in n, "pro" in n))
+        except Exception:
+            pass
+    return _FOUND
+
+def _call_model(key, model, system, ask):
+    """One model, with low thinking first and a retry without it if the model rejects that setting."""
     body, status = {}, 0
-    for model in dict.fromkeys(models):
-        tries = 0
-        for thinking in (True, True, True, False):
-            cfg = {"responseMimeType": "application/json", "maxOutputTokens": 8000}
-            if thinking:
-                cfg["thinkingConfig"] = {"thinkingLevel": "low"}
-            try:
-                r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                    timeout=50, headers={"x-goog-api-key": key},
-                    json={"systemInstruction": {"parts": [{"text": system}]},
-                          "contents": [{"role": "user", "parts": [{"text": ask}]}],
-                          "generationConfig": cfg})
-            except requests.exceptions.RequestException:
-                body, status = {"error": {"message": "Request timed out."}}, 504
-                break  # slow model: move on to the next one
-            status = r.status_code
-            body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+    for thinking in (True, False):
+        cfg = {"responseMimeType": "application/json", "maxOutputTokens": 8000}
+        if thinking:
+            cfg["thinkingConfig"] = {"thinkingLevel": "low"}
+        try:
+            r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                timeout=40, headers={"x-goog-api-key": key},
+                json={"systemInstruction": {"parts": [{"text": system}]},
+                      "contents": [{"role": "user", "parts": [{"text": ask}]}],
+                      "generationConfig": cfg})
+        except requests.exceptions.RequestException:
+            return {"error": {"message": "Request timed out."}}, 504
+        status = r.status_code
+        body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+        if status == 400 and thinking:
+            continue  # this model may not accept thinkingConfig
+        break
+    return body, status
+
+def ask_gemini(key, system, ask):
+    """Try several models (each has its own capacity), with short waits, within about 100 seconds."""
+    first = [m for m in (os.getenv("GEMINI_MODEL"), "gemini-3.8-flash", "gemini-4-hydrogen") if m]
+    started, tried, limit_hit = time.time(), [], None
+    body, status = {}, 0
+    queue = list(dict.fromkeys(first))
+    while queue or len(tried) < 6:
+        if not queue:
+            queue = [m for m in discover_models(key) if m not in tried][:3]
+            if not queue:
+                break
+        model = queue.pop(0)
+        tried.append(model)
+        for attempt in (1, 2):
+            body, status = _call_model(key, model, system, ask)
             if status == 200:
                 return body, 200
-            if status == 400 and thinking:
-                continue  # this model may not accept thinkingConfig: retry without it
-            if status in (500, 502, 503) and tries < 2:
-                tries += 1  # Google is busy: wait a moment, then try this model again
-                time.sleep(3)
+            if status == 429 and limit_hit is None:
+                limit_hit = (body, status)
+            if status == 503 and attempt == 1 and time.time() - started < 60:
+                time.sleep(2)  # busy: one quick retry on the same model
                 continue
             break
-        if status == 429:
+        if time.time() - started > 100:
             break
-    return body, status
+    return limit_hit or (body, status)
 
 def gate():
     """Common check for every action that uses the AI or stored data."""
@@ -1061,7 +1096,9 @@ $("make").onclick=()=>{
   if(!data.prompt.trim())return $("status").textContent="Please write a prompt first.";
   task($("make"),"Creating your presentation",34,async()=>{
     setP(0,"Writing the content");
-    const d=await(await post("/api/generate",data)).json();
+    let d;
+    for(let a=1;;a++){try{d=await(await post("/api/generate",data)).json();break}
+      catch(e){if(e.code==="busy"&&a<3&&!cancelled){setP(cur,"Server is busy, trying again ("+(a+1)+"/3)...");await new Promise(r=>setTimeout(r,4000));aborted();continue}throw e}}
     if(!d||!Array.isArray(d.slides)||!d.slides.length){const x=Error("The AI reply could not be understood. Please try again.");throw x}
     deck=cleanDeck(d);deck.lang=$("lang").value;deck.pics=$("pics").checked;usePics=deck.pics;curId=null;
     await fetchImgs(deck,38,58);
