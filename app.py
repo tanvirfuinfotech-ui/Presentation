@@ -481,7 +481,7 @@ body::after{width:400px;height:400px;right:-120px;bottom:4%;background:#14b8a6;a
 @keyframes f1{0%,100%{transform:rotateY(-26deg) rotateX(14deg) translate3d(-70px,0,-90px)}50%{transform:rotateY(-26deg) rotateX(14deg) translate3d(-70px,-10px,-90px)}}
 @keyframes f2{0%,100%{transform:rotateY(-26deg) rotateX(14deg) translate3d(-10px,14px,0)}50%{transform:rotateY(-26deg) rotateX(14deg) translate3d(-10px,2px,0)}}
 @keyframes f3{0%,100%{transform:rotateY(-26deg) rotateX(14deg) translate3d(52px,28px,90px)}50%{transform:rotateY(-26deg) rotateX(14deg) translate3d(52px,14px,90px)}}
-.panel{transform-style:preserve-3d;transition:transform .15s ease-out}
+.panel{transform:none}
 .step{display:flex;align-items:center;gap:10px;margin:22px 0 10px;font-weight:700}
 .step:first-child{margin-top:0}
 .step b{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-size:14px;background:linear-gradient(135deg,#5eead4,#8ea2ff);color:#062925;box-shadow:0 4px 10px #0006}
@@ -518,6 +518,17 @@ input[type=range]{padding:0;border:0;background:none;accent-color:#5eead4;height
 .dots i:nth-child(2){animation-delay:.15s}.dots i:nth-child(4){animation-delay:.3s}.dots i:nth-child(3){animation-delay:.45s}
 @keyframes dotp{0%,100%{opacity:.25;transform:scale(.7)}50%{opacity:1;transform:scale(1.15)}}
 #bar{height:6px;margin-top:8px}#fill{background:linear-gradient(90deg,#e8825f,#f6b48f)}
+.promptrow{display:flex;gap:14px;align-items:flex-start}.promptrow textarea{flex:1}
+button.mic{position:relative;flex:none;width:72px;height:72px;margin:0;padding:0;border-radius:50%;color:#062925;display:grid;place-items:center;
+ background:radial-gradient(circle at 32% 26%,#ffffffcc 0,#ffffff00 34%),radial-gradient(circle at 50% 40%,#8ef5e2,#2fb8a2 70%,#1a7f6f);
+ box-shadow:0 8px 0 #12695c,0 18px 26px #000a,inset 0 -6px 10px #0b6b5d88,inset 0 4px 8px #ffffff88;transition:transform .15s,box-shadow .15s}
+button.mic:hover{transform:translateY(-2px)}button.mic:active{transform:translateY(6px);box-shadow:0 2px 0 #12695c,0 8px 12px #000a,inset 0 -6px 10px #0b6b5d88,inset 0 4px 8px #ffffff88}
+button.mic .ring{position:absolute;inset:-6px;border-radius:50%;border:3px solid transparent;pointer-events:none}
+button.mic.live{color:#fff;background:radial-gradient(circle at 32% 26%,#ffffffbb 0,#ffffff00 34%),radial-gradient(circle at 50% 40%,#ff8a9b,#e11d48 70%,#9f1239);box-shadow:0 8px 0 #7f1233,0 18px 26px #000a,inset 0 -6px 10px #7f123388,inset 0 4px 8px #ffffff77}
+button.mic.live .ring{border-color:#fb7185;animation:ringp 1.2s ease-out infinite}
+@keyframes ringp{0%{transform:scale(.9);opacity:1}100%{transform:scale(1.45);opacity:0}}
+#micnote{min-height:1.4em;margin:-4px 0 10px;font-size:13px;color:#fda4af}
+@media(max-width:500px){button.mic{width:60px;height:60px}}
 </style></head><body><main>
 <header class="top"><div class="tools"><span id="me"></span>
 <!--ADMIN--><button class="icon" id="addacc" title="Add account" aria-label="Add account"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg></button><!--/ADMIN-->
@@ -532,13 +543,15 @@ input[type=range]{padding:0;border:0;background:none;accent-color:#5eead4;height
 <div class="opts">
 <label>Language<div class="seg" id="langseg"><button type="button" data-v="Auto" class="on">Auto</button><button type="button" data-v="English">English</button><button type="button" data-v="Bangla">&#2476;&#2494;&#2434;&#2482;&#2494;</button></div></label>
 <label>Tone<select id="tone"><option>Professional</option><option>Friendly</option><option>Academic</option><option>Persuasive</option><option>Storytelling</option><option>Simple and clear</option></select></label>
-<label>Audience<select id="aud"><option>General audience</option><option>School students</option><option>University students</option><option>Business team</option><option>Investors</option><option>Experts</option></select></label>
+<label>Audience<select id="aud"></select></label>
 <label>Detail<select id="detail"><option>Balanced (4-5 points)</option><option>Concise (3-4 points)</option><option>Detailed (5-6 points)</option></select></label>
 <label>Number of slides: <b id="cval">7</b><input id="count" type="range" min="3" max="12" value="7"></label>
 <label>Pictures<div class="pic"><span>Add a photo to every slide</span><span class="switch"><input type="checkbox" id="pics" checked><i></i></span></div></label>
 </div><input type="hidden" id="lang" value="Auto">
 <div class="step"><b>4</b>Describe your topic</div>
-<textarea id="prompt" rows="4" placeholder="What is your presentation about?"></textarea>
+<div class="promptrow"><textarea id="prompt" rows="4" placeholder="Type or speak: what is your presentation about?"></textarea>
+<button type="button" id="mic" class="mic" title="Speak your topic" aria-label="Speak your topic"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3" fill="currentColor" fill-opacity=".25"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v4M8 22h8"/></svg><span class="ring"></span></button></div>
+<div id="micnote"></div>
 <div class="chips"><button type="button">Climate change for Class 10</button><button type="button">Startup pitch for a food delivery app</button><button type="button">Video editing portfolio</button></div>
 <button id="make">&#10024; Create slides</button><button id="more" type="button" aria-label="Export options" hidden>&#8943;</button><p id="status"></p></div>
 <div id="preview"></div>
@@ -642,22 +655,49 @@ function cards(boxId,hid,names,draw,after){const box=$(boxId);
   names.forEach((n,i)=>{const b=document.createElement("button");b.type="button";b.className="cardopt"+(i?"":" on");draw(b,n);
     b.onclick=()=>{box.querySelectorAll(".cardopt").forEach(x=>x.classList.remove("on"));b.classList.add("on");$(hid).value=n;if(after)after()};box.append(b)});
   $(hid).value=names[0]}
-cards("types","type",TYPELIST,(b,n)=>{const i=document.createElement("span");i.className="ico";i.textContent=ICONS[n]||"\u2728";b.append(i,n)});
+const AUD={"Education":["School students","University students","Teachers","Parents","General learners"],
+"Business Pitch":["Investors","Potential customers","Business partners","Executive team","Mentors and judges"],
+"Project Report":["Manager or supervisor","Team members","Clients","Stakeholders","Board of directors"],
+"Marketing Plan":["Marketing team","Management","Clients","Sales team","Investors"],
+"Research":["Academic panel","Supervisors","Researchers and peers","Students","General audience"],
+"Product Launch":["Customers","Media and press","Sales team","Investors","Internal team"],
+"Portfolio":["Hiring managers","Clients","Recruiters","Admissions committee","Peers and community"]};
+function setAud(){const sel=$("aud");sel.textContent="";(AUD[$("type").value]||["General audience"]).forEach(x=>sel.add(new Option(x)))}
+cards("types","type",TYPELIST,(b,n)=>{const i=document.createElement("span");i.className="ico";i.textContent=ICONS[n]||"\u2728";b.append(i,n)},setAud);setAud();
 cards("themes","theme",Object.keys(THEMES),(b,n)=>{const t=THEMES[n],m=document.createElement("span");m.className="mini";
   m.style.cssText=`background:linear-gradient(135deg,#${t[0]},#${t[1]});--a:#${t[3]};--t:#${t[4]}`;b.append(m,n)},()=>render());
 document.querySelectorAll("#langseg button").forEach(b=>b.onclick=()=>{document.querySelectorAll("#langseg button").forEach(x=>x.classList.remove("on"));b.classList.add("on");$("lang").value=b.dataset.v});
 $("count").oninput=()=>$("cval").textContent=$("count").value;
-const pn=document.querySelector(".panel");
-if(matchMedia("(hover:hover) and (prefers-reduced-motion:no-preference)").matches){
-  pn.addEventListener("pointermove",e=>{const r=pn.getBoundingClientRect(),x=(e.clientX-r.left)/r.width-.5,y=(e.clientY-r.top)/r.height-.5;
-    pn.style.transform=`perspective(1600px) rotateY(${x*3}deg) rotateX(${-y*3}deg)`});
-  pn.addEventListener("pointerleave",()=>{pn.style.transform=""})}
+
+
+/* voice typing (Chrome / Edge): Bangla or English, following the Language choice */
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+let rec=null,listening=false;
+function micLang(){const v=$("lang").value;if(v==="Bangla")return["bn-BD","Bangla"];if(v==="English")return["en-US","English"];
+  return BN.test($("prompt").value)?["bn-BD","Bangla"]:["en-US","English"]}
+$("mic").onclick=()=>{
+  if(!SR)return popup("err","Voice typing not available","Your browser does not support voice typing. Please use Google Chrome or Microsoft Edge.");
+  if(listening){rec.stop();return}
+  const [code,name]=micLang();rec=new SR();rec.lang=code;rec.continuous=true;rec.interimResults=true;
+  const base=$("prompt").value.replace(/\s+$/,"");let finalText="",problem="";
+  rec.onstart=()=>{listening=true;$("mic").classList.add("live");$("micnote").style.color="#5eead4";$("micnote").textContent="Listening in "+name+"... tap the mic to stop"+($("lang").value==="Auto"?" (choose a language above to change it)":"")};
+  rec.onresult=e=>{let interim="";for(let i=e.resultIndex;i<e.results.length;i++){const t=e.results[i][0].transcript;if(e.results[i].isFinal)finalText+=t+" ";else interim+=t}
+    $("prompt").value=(base?base+" ":"")+finalText+interim};
+  rec.onerror=e=>{const m={"not-allowed":"Microphone access is blocked. Allow the microphone for this site in your browser address bar, then try again.",
+    "service-not-allowed":"Microphone access is blocked. Allow the microphone for this site in your browser address bar, then try again.",
+    "audio-capture":"No microphone was found. Please connect one and try again.","network":"Voice typing needs a working internet connection.",
+    "language-not-supported":"Your browser does not support voice typing in "+name+"."}[e.error];
+    problem=e.error==="no-speech"?"I could not hear anything. Please try again.":m||"";if(m)popup("err","Voice typing stopped",m)};
+  rec.onend=()=>{listening=false;$("mic").classList.remove("live");$("prompt").value=$("prompt").value.trim();
+    $("micnote").style.color="#fda4af";$("micnote").textContent=problem&&!/blocked|microphone|internet|support/.test(problem)?problem:""};
+  try{rec.start()}catch(e){}};
 
 /* create */
 async function loadImg(q,t){try{const r=await fetch("/api/photo?q="+encodeURIComponent(q)+"&t="+encodeURIComponent(t),{signal:ctl.signal});
   return r.ok?URL.createObjectURL(await r.blob()):null}catch(e){return null}}
 document.querySelectorAll(".chips button").forEach(b=>b.onclick=()=>$("prompt").value=b.textContent);
 $("make").onclick=()=>{
+  if(listening&&rec)rec.stop();
   const data={};["type","lang","count","prompt","tone","aud","detail"].forEach(k=>data[k]=$(k).value);
   if(!data.prompt.trim())return $("status").textContent="Please write a prompt first.";
   task($("make"),"Creating your presentation",34,async()=>{
