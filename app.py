@@ -126,13 +126,13 @@ def picture(slide, data, x, y, w, h):
     pic.width, pic.height = In(w), In(h)
     effect_3d(pic)
 
-def build(deck, theme):
+def build(deck, theme, noimg=False):
     bg1, bg2, card, accent, ink = THEMES.get(theme, THEMES["Midnight"])
     slides = deck["slides"][:12]
     topic = str(deck.get("image", ""))
     jobs = [(topic, "")] + [(str(s.get("image", "")), topic) for s in slides]
     with ThreadPoolExecutor(6) as pool:
-        photos = list(pool.map(lambda a: photo(*a), jobs))
+        photos = [None] * len(jobs) if noimg else list(pool.map(lambda a: photo(*a), jobs))
     prs = Presentation()
     prs.slide_width, prs.slide_height = In(13.333), In(7.5)
 
@@ -367,10 +367,10 @@ def generate():
     system = ('Write a natural, specific presentation, like an experienced human teacher or consultant. '
               'Vary slide titles; avoid cliches. Do not invent statistics. Reply with JSON only: '
               '{"title":str,"subtitle":str,"emoji":str,"image":str,"slides":[{"title":str,"emoji":str,"bullets":[str],"image":str}]}. '
-              '4-6 bullets per slide, each under 10 words. "emoji" is ONE emoji that fits the topic. '
+              'Use the number of bullets per slide that the Detail option asks for (3-6), each under 10 words, and match the requested tone and audience. "emoji" is ONE emoji that fits the topic. '
               '"image" is a 2-4 word ENGLISH photo search query that visually matches that slide.')
     try:
-        ask = f"Type: {d.get('type')}\nSuggested flow: {TYPES.get(d.get('type'), '')}\nLanguage: {language(d)} (write title, subtitle and bullets only in this language)\nContent slides: {n}\nRequest: {str(d.get('prompt'))[:2000]}"
+        ask = f"Type: {d.get('type')}\nSuggested flow: {TYPES.get(d.get('type'), '')}\nLanguage: {language(d)} (write title, subtitle and bullets only in this language)\nContent slides: {n}\nTone: {str(d.get('tone') or 'Professional')[:40]}\nAudience: {str(d.get('aud') or 'General audience')[:40]}\nDetail: {str(d.get('detail') or 'Balanced (4-5 points)')[:40]}\nRequest: {str(d.get('prompt'))[:2000]}"
         body, status = ask_gemini(key, system, ask)
         if status != 200:
             out, code = friendly(body, status)
@@ -426,7 +426,7 @@ def download():
     if not allowed():
         return jsonify(error="Please log in again."), 401
     d = request.get_json()
-    return send_file(build(d["deck"], d.get("theme")), as_attachment=True, download_name="presentation.pptx",
+    return send_file(build(d["deck"], d.get("theme"), bool(d.get("noimg"))), as_attachment=True, download_name="presentation.pptx",
         mimetype="application/vnd.openxmlformats-officedocument.presentationml.presentation")
 
 PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -464,34 +464,104 @@ dialog::backdrop{background:#000a}dialog button{display:block;width:100%;margin:
 @media(max-width:600px){.row{grid-template-columns:1fr 1fr}.names{display:none}#me{display:none}}
 @media print{*{-webkit-print-color-adjust:exact;print-color-adjust:exact}body{background:#fff}main{max-width:none;padding:0}header,.sub,.panel,dialog,#prog{display:none}
 .holder{width:960px;height:540px;aspect-ratio:auto;margin:0 auto;box-shadow:none;break-after:page}.stage{transform:none!important}}
+
+body{position:relative;overflow-x:hidden}
+body::before,body::after{content:"";position:fixed;z-index:-1;border-radius:50%;filter:blur(70px);opacity:.5;animation:drift 18s ease-in-out infinite alternate}
+body::before{width:440px;height:440px;left:-140px;top:8%;background:#6d4aff}
+body::after{width:400px;height:400px;right:-120px;bottom:4%;background:#14b8a6;animation-delay:-9s}
+@keyframes drift{to{transform:translate3d(70px,-50px,0) scale(1.15)}}
+.top{justify-content:flex-end}
+.hero{display:grid;grid-template-columns:1.25fr .75fr;align-items:center;gap:20px;margin:0 0 22px}
+.hero h1{margin:0 0 6px;font-size:2.8rem;line-height:1.1}.hero .sub{margin:0 0 14px}
+.badges{display:flex;flex-wrap:wrap;gap:8px}.badges span{font-size:13px;padding:5px 12px;border-radius:20px;background:#ffffff1a;border:1px solid #ffffff2a}
+.stack{position:relative;height:200px;perspective:900px}
+.stack i{position:absolute;left:50%;top:34px;width:230px;height:132px;margin-left:-115px;border-radius:16px;box-shadow:0 34px 40px #000a,inset 0 1px 0 #fff6;
+ background:linear-gradient(#ffffffaa,#ffffffaa) 18px 20px/80px 9px no-repeat,linear-gradient(#ffffff66,#ffffff66) 18px 46px/150px 6px no-repeat,linear-gradient(#ffffff55,#ffffff55) 18px 62px/120px 6px no-repeat,linear-gradient(#ffffff55,#ffffff55) 18px 78px/136px 6px no-repeat,linear-gradient(#0b102655,#0b102655) 170px 70px/44px 44px no-repeat,linear-gradient(135deg,#8ea2ff,#5eead4)}
+.stack i:nth-child(1){animation:f1 7s ease-in-out infinite;opacity:.6}.stack i:nth-child(2){animation:f2 6s ease-in-out infinite;filter:hue-rotate(60deg)}.stack i:nth-child(3){animation:f3 5s ease-in-out infinite;filter:hue-rotate(150deg)}
+@keyframes f1{0%,100%{transform:rotateY(-26deg) rotateX(14deg) translate3d(-70px,0,-90px)}50%{transform:rotateY(-26deg) rotateX(14deg) translate3d(-70px,-10px,-90px)}}
+@keyframes f2{0%,100%{transform:rotateY(-26deg) rotateX(14deg) translate3d(-10px,14px,0)}50%{transform:rotateY(-26deg) rotateX(14deg) translate3d(-10px,2px,0)}}
+@keyframes f3{0%,100%{transform:rotateY(-26deg) rotateX(14deg) translate3d(52px,28px,90px)}50%{transform:rotateY(-26deg) rotateX(14deg) translate3d(52px,14px,90px)}}
+.panel{transform-style:preserve-3d;transition:transform .15s ease-out}
+.step{display:flex;align-items:center;gap:10px;margin:22px 0 10px;font-weight:700}
+.step:first-child{margin-top:0}
+.step b{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-size:14px;background:linear-gradient(135deg,#5eead4,#8ea2ff);color:#062925;box-shadow:0 4px 10px #0006}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:12px;perspective:800px}
+button.cardopt{margin:0;padding:14px 8px;font:600 14px Poppins,sans-serif;color:#fff;text-align:center;border:1px solid #ffffff30;border-radius:16px;
+ background:linear-gradient(145deg,#ffffff22,#ffffff08);box-shadow:0 10px 20px #0005,inset 0 1px 0 #fff3;transition:transform .2s,box-shadow .2s}
+button.cardopt:hover{transform:translateY(-4px) rotateX(8deg)}button.cardopt:active{transform:translateY(0)}
+button.cardopt.on{border-color:#5eead4;box-shadow:0 0 0 2px #5eead4,0 16px 28px #0008,0 0 24px #5eead455;background:linear-gradient(145deg,#5eead43a,#ffffff10)}
+.cardopt .ico{display:block;font-size:30px;margin-bottom:4px;filter:drop-shadow(0 6px 6px #0008)}
+.cardopt .mini{display:block;height:46px;border-radius:10px;margin-bottom:8px;position:relative;box-shadow:0 8px 14px #0007,inset 0 1px 0 #fff4}
+.cardopt .mini::before{content:"";position:absolute;left:10px;top:10px;width:22px;height:22px;border-radius:50%;background:var(--a);box-shadow:0 4px 8px #0006}
+.cardopt .mini::after{content:"";position:absolute;right:10px;top:14px;width:46%;height:6px;border-radius:3px;background:var(--t);opacity:.8;box-shadow:0 12px 0 -1px var(--t)}
+.opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:6px 14px}
+.opts label{font-size:13px;opacity:.95;display:block}.opts label>select,.opts label>.seg,.opts label>input{margin-top:4px}
+input[type=range]{padding:0;border:0;background:none;accent-color:#5eead4;height:30px;margin-bottom:6px}
+.seg{display:flex;gap:4px;padding:4px;border-radius:12px;background:#10173a;border:1px solid #ffffff30;margin-bottom:12px}
+.seg button{flex:1;margin:0;padding:7px 4px;font-size:13px;background:transparent;color:#cdd6ff;box-shadow:none;border-radius:9px}
+.seg button.on{background:linear-gradient(135deg,#5eead4,#8ea2ff);color:#062925}
+.pic{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;margin-top:4px;border-radius:12px;background:#10173a;border:1px solid #ffffff30}
+.switch{position:relative;display:inline-block;width:52px;height:28px;flex:none}.switch input{position:absolute;opacity:0;width:0;height:0;margin:0;padding:0}
+.switch i{position:absolute;inset:0;border-radius:20px;background:#ffffff33;transition:.2s}
+.switch i::after{content:"";position:absolute;left:3px;top:3px;width:22px;height:22px;border-radius:50%;background:#fff;transition:.2s;box-shadow:0 2px 6px #0006}
+.switch input:checked+i{background:#14b8a6}.switch input:checked+i::after{transform:translateX(24px)}
+#make{font-size:18px;padding:16px 36px;background:linear-gradient(135deg,#5eead4,#8ea2ff);box-shadow:0 7px 0 #3f7fa8,0 18px 28px #000a,0 0 30px #5eead444}
+#make:active{transform:translateY(5px);box-shadow:0 2px 0 #3f7fa8,0 8px 14px #000a}
+#more{padding:14px 20px}
+@media(max-width:700px){.hero{grid-template-columns:1fr}.stack{display:none}.hero h1{font-size:2.2rem}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+#prog{padding:12px 14px 12px 18px;background:#1c1b1a;border-color:#ffffff22}
+#prog .top{display:flex;align-items:center;gap:12px}.ptxt{font-size:16px;color:#b7b4ae;flex:1;min-width:0}.ptxt #elapsed{margin-left:6px;color:#8d8a84}
+#prog .top b{margin-left:0;font-size:14px;color:#e8825f}#stage-label{margin:6px 0 0 32px;font-size:12.5px;color:#8d8a84;min-height:1em}
+.dots{display:grid;grid-template-columns:repeat(2,8px);gap:5px;flex:none;transform:rotate(45deg)}
+.dots i{width:8px;height:8px;border-radius:50%;background:#e8825f;animation:dotp 1.2s ease-in-out infinite}
+.dots i:nth-child(2){animation-delay:.15s}.dots i:nth-child(4){animation-delay:.3s}.dots i:nth-child(3){animation-delay:.45s}
+@keyframes dotp{0%,100%{opacity:.25;transform:scale(.7)}50%{opacity:1;transform:scale(1.15)}}
+#bar{height:6px;margin-top:8px}#fill{background:linear-gradient(90deg,#e8825f,#f6b48f)}
 </style></head><body><main>
-<header><h1>AI Slide Maker</h1><div class="tools"><span id="me"></span>
-<button class="icon" id="addacc" title="Add account" aria-label="Add account" hidden><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg></button>
+<header class="top"><div class="tools"><span id="me"></span>
+<!--ADMIN--><button class="icon" id="addacc" title="Add account" aria-label="Add account"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg></button><!--/ADMIN-->
 <a class="icon" href="/logout" title="Log out" aria-label="Log out"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg></a></div></header>
-<p class="sub">Professional presentations in English or Bangla, ready for PowerPoint.</p><div class="panel">
-<div class="row names"><span>Presentation type</span><span>Theme</span><span>Language</span><span>Slides</span></div>
-<div class="row"><select id="type">__TYPES__</select>
-<select id="theme">__THEMES__</select><select id="lang"><option value="Auto">Language: Auto</option><option>English</option><option>Bangla</option></select><input id="count" type="number" min="3" max="12" value="7" aria-label="Number of slides"></div>
+<section class="hero"><div><h1>AI Slide Maker</h1><p class="sub">Describe your topic and get a designed presentation with pictures, ready for PowerPoint, PDF or Excel.</p>
+<div class="badges"><span>&#127912; 5 themes</span><span>&#128444; Pictures on every slide</span><span>&#127911; English &amp; Bangla</span><span>&#128190; PPT &middot; PDF &middot; Excel</span></div></div>
+<div class="stack" aria-hidden="true"><i></i><i></i><i></i></div></section>
+<div class="panel">
+<div class="step"><b>1</b>Choose a presentation type</div><div class="cards" id="types"></div><input type="hidden" id="type" value="">
+<div class="step"><b>2</b>Pick a look</div><div class="cards" id="themes"></div><input type="hidden" id="theme" value="Midnight">
+<div class="step"><b>3</b>Customize</div>
+<div class="opts">
+<label>Language<div class="seg" id="langseg"><button type="button" data-v="Auto" class="on">Auto</button><button type="button" data-v="English">English</button><button type="button" data-v="Bangla">&#2476;&#2494;&#2434;&#2482;&#2494;</button></div></label>
+<label>Tone<select id="tone"><option>Professional</option><option>Friendly</option><option>Academic</option><option>Persuasive</option><option>Storytelling</option><option>Simple and clear</option></select></label>
+<label>Audience<select id="aud"><option>General audience</option><option>School students</option><option>University students</option><option>Business team</option><option>Investors</option><option>Experts</option></select></label>
+<label>Detail<select id="detail"><option>Balanced (4-5 points)</option><option>Concise (3-4 points)</option><option>Detailed (5-6 points)</option></select></label>
+<label>Number of slides: <b id="cval">7</b><input id="count" type="range" min="3" max="12" value="7"></label>
+<label>Pictures<div class="pic"><span>Add a photo to every slide</span><span class="switch"><input type="checkbox" id="pics" checked><i></i></span></div></label>
+</div><input type="hidden" id="lang" value="Auto">
+<div class="step"><b>4</b>Describe your topic</div>
 <textarea id="prompt" rows="4" placeholder="What is your presentation about?"></textarea>
 <div class="chips"><button type="button">Climate change for Class 10</button><button type="button">Startup pitch for a food delivery app</button><button type="button">Video editing portfolio</button></div>
-<button id="make">Create slides</button><button id="more" type="button" aria-label="Export options" hidden>&#8943;</button><p id="status"></p></div>
+<button id="make">&#10024; Create slides</button><button id="more" type="button" aria-label="Export options" hidden>&#8943;</button><p id="status"></p></div>
 <div id="preview"></div>
-<div id="prog" hidden><div class="top"><span id="stage-label">Starting...</span><b id="pct">0%</b><button id="cancel" type="button" title="Cancel" aria-label="Cancel">&#10005;</button></div><div id="bar"><i id="fill"></i></div></div>
+<div id="prog" hidden><div class="top"><span class="dots" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+<span class="ptxt"><span id="ptitle">Creating your presentation</span> <span id="elapsed">0s</span></span><b id="pct">0%</b>
+<button id="cancel" type="button" title="Cancel" aria-label="Cancel">&#10005;</button></div>
+<div id="stage-label"></div><div id="bar"><i id="fill"></i></div></div>
 <dialog id="menu"><h3>Export presentation</h3><button id="save">PowerPoint (.pptx)</button><button id="pdf">PDF (.pdf)</button>
 <button id="xlsx">Excel (.xlsx)</button><button id="print">Print</button><button id="close" class="plain">Close</button></dialog>
 <dialog id="pop"><div id="popicon"></div><h3 id="poptitle"></h3><p id="popmsg"></p><button id="popok">OK</button></dialog>
-<dialog id="acc"><h3>Accounts</h3><input id="nu" placeholder="New username" autocomplete="off"><input id="np" type="password" placeholder="New password (min 6 characters)" autocomplete="new-password">
-<button id="mkacc">Create account</button><p id="accmsg"></p><div id="accs"></div><button id="accclose" class="plain" style="margin-top:14px">Close</button></dialog>
+<!--ADMIN--><dialog id="acc"><h3>Accounts</h3><input id="nu" placeholder="New username" autocomplete="off"><input id="np" type="password" placeholder="New password (min 6 characters)" autocomplete="new-password">
+<button id="mkacc">Create account</button><p id="accmsg"></p><div id="accs"></div><button id="accclose" class="plain" style="margin-top:14px">Close</button></dialog><!--/ADMIN-->
 </main>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script>
 const $=i=>document.getElementById(i);
-const THEMES=__THEMEJSON__,ADMIN=__ADMIN__,ME=__ME__;
+const THEMES=__THEMEJSON__,TYPELIST=__TYPELIST__,ADMIN=__ADMIN__,ME=__ME__;
+const ICONS={"Education":"\u{1F4DA}","Business Pitch":"\u{1F4BC}","Project Report":"\u{1F4CB}","Marketing Plan":"\u{1F4E3}","Research":"\u{1F52C}","Product Launch":"\u{1F680}","Portfolio":"\u{1F3A8}"};
 const PX=72,BN=/[\u0980-\u09ff]/;
 const EMO="'Segoe UI Emoji','Apple Color Emoji','Noto Color Emoji',sans-serif";
-let deck=null,imgs=[],ctl=null,cancelled=false;
-$("me").textContent=ME;$("addacc").hidden=!ADMIN;
+let deck=null,imgs=[],ctl=null,cancelled=false,usePics=true;
+$("me").textContent=ME;
 const aborted=()=>{if(cancelled)throw new DOMException("Cancelled","AbortError")};
 
 /* popup */
@@ -511,16 +581,19 @@ function explain(e){
 let cur=0,crawler;
 function setP(v,label){cur=Math.max(cur,v);$("fill").style.width=cur+"%";$("pct").textContent=Math.round(cur)+"%";if(label)$("stage-label").textContent=label}
 function crawl(limit){clearInterval(crawler);crawler=setInterval(()=>{if(cur<limit)setP(cur+Math.max(.3,(limit-cur)*.04))},300)}
-function startP(label){clearInterval(crawler);cur=0;setP(0,label);$("prog").hidden=false}
-function endP(){clearInterval(crawler);setP(100,"Done");$("prog").hidden=true}
+let tick,t0;
+const fmt=n=>n<60?n+"s":Math.floor(n/60)+"m "+(n%60)+"s";
+function startP(title){clearInterval(crawler);clearInterval(tick);cur=0;t0=Date.now();$("ptitle").textContent=title;$("stage-label").textContent="";$("elapsed").textContent="0s";
+  tick=setInterval(()=>{$("elapsed").textContent=fmt(Math.floor((Date.now()-t0)/1000))},1000);setP(0);$("prog").hidden=false}
+function endP(){clearInterval(crawler);clearInterval(tick);setP(100,"Done");$("prog").hidden=true}
 async function task(btn,label,limit,job,okTitle,okMsg){
   btn.disabled=true;$("status").textContent="";cancelled=false;ctl=new AbortController();startP(label);if(limit)crawl(limit);
   try{const note=await job();endP();popup("ok",okTitle,okMsg+(note?" "+note:""))}
-  catch(e){clearInterval(crawler);$("prog").hidden=true;
+  catch(e){clearInterval(crawler);clearInterval(tick);$("prog").hidden=true;
     if(cancelled||e.name==="AbortError")$("status").textContent="Cancelled.";
     else{const m=explain(e);popup(m.kind,m.title,m.msg)}}
   btn.disabled=false}
-$("cancel").onclick=()=>{cancelled=true;if(ctl)ctl.abort();clearInterval(crawler);$("prog").hidden=true};
+$("cancel").onclick=()=>{cancelled=true;if(ctl)ctl.abort();clearInterval(crawler);clearInterval(tick);$("prog").hidden=true};
 async function post(url,data){
   let r;try{r=await fetch(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(data),signal:ctl?ctl.signal:undefined})}
   catch(e){if(e.name==="AbortError")throw e;const x=Error("Could not reach the server. Please check your internet connection and try again.");x.code="net";throw x}
@@ -564,26 +637,41 @@ function render(){
   [{title:deck.title,sub:deck.subtitle,emoji:deck.emoji},...deck.slides].forEach((item,i)=>{
     const h=document.createElement("div");h.className="holder";h.append(slideEl(item,i,t));box.append(h)});
   fit();$("more").hidden=false}
-$("theme").onchange=render;
+
+function cards(boxId,hid,names,draw,after){const box=$(boxId);
+  names.forEach((n,i)=>{const b=document.createElement("button");b.type="button";b.className="cardopt"+(i?"":" on");draw(b,n);
+    b.onclick=()=>{box.querySelectorAll(".cardopt").forEach(x=>x.classList.remove("on"));b.classList.add("on");$(hid).value=n;if(after)after()};box.append(b)});
+  $(hid).value=names[0]}
+cards("types","type",TYPELIST,(b,n)=>{const i=document.createElement("span");i.className="ico";i.textContent=ICONS[n]||"\u2728";b.append(i,n)});
+cards("themes","theme",Object.keys(THEMES),(b,n)=>{const t=THEMES[n],m=document.createElement("span");m.className="mini";
+  m.style.cssText=`background:linear-gradient(135deg,#${t[0]},#${t[1]});--a:#${t[3]};--t:#${t[4]}`;b.append(m,n)},()=>render());
+document.querySelectorAll("#langseg button").forEach(b=>b.onclick=()=>{document.querySelectorAll("#langseg button").forEach(x=>x.classList.remove("on"));b.classList.add("on");$("lang").value=b.dataset.v});
+$("count").oninput=()=>$("cval").textContent=$("count").value;
+const pn=document.querySelector(".panel");
+if(matchMedia("(hover:hover) and (prefers-reduced-motion:no-preference)").matches){
+  pn.addEventListener("pointermove",e=>{const r=pn.getBoundingClientRect(),x=(e.clientX-r.left)/r.width-.5,y=(e.clientY-r.top)/r.height-.5;
+    pn.style.transform=`perspective(1600px) rotateY(${x*3}deg) rotateX(${-y*3}deg)`});
+  pn.addEventListener("pointerleave",()=>{pn.style.transform=""})}
 
 /* create */
 async function loadImg(q,t){try{const r=await fetch("/api/photo?q="+encodeURIComponent(q)+"&t="+encodeURIComponent(t),{signal:ctl.signal});
   return r.ok?URL.createObjectURL(await r.blob()):null}catch(e){return null}}
 document.querySelectorAll(".chips button").forEach(b=>b.onclick=()=>$("prompt").value=b.textContent);
 $("make").onclick=()=>{
-  const data={};["type","lang","count","prompt"].forEach(k=>data[k]=$(k).value);
+  const data={};["type","lang","count","prompt","tone","aud","detail"].forEach(k=>data[k]=$(k).value);
   if(!data.prompt.trim())return $("status").textContent="Please write a prompt first.";
-  task($("make"),"Writing your presentation...",34,async()=>{
+  task($("make"),"Creating your presentation",34,async()=>{
+    setP(0,"Writing the content");
     const d=await(await post("/api/generate",data)).json();
     if(!d||!Array.isArray(d.slides)||!d.slides.length){const x=Error("The AI reply could not be understood. Please try again.");throw x}
     d.title=String(d.title||"");d.subtitle=String(d.subtitle||"");d.image=String(d.image||"");
     d.slides=d.slides.slice(0,12).map(s=>({title:String(s.title||""),emoji:String(s.emoji||"\u2728"),image:String(s.image||""),bullets:(s.bullets||[]).slice(0,6).map(String)}));
-    const jobs=[[d.image,""],...d.slides.map(s=>[s.image,d.image])];imgs=new Array(jobs.length).fill(null);
+    const jobs=[[d.image,""],...d.slides.map(s=>[s.image,d.image])];imgs=new Array(jobs.length).fill(null);usePics=$("pics").checked;
     setP(38,"Finding pictures 0/"+jobs.length);let done=0,next=0;
-    await Promise.all([0,1,2,3].map(async()=>{while(next<jobs.length&&!cancelled){const k=next++;imgs[k]=await loadImg(...jobs[k]);
+    await Promise.all([0,1,2,3].map(async()=>{while(usePics&&next<jobs.length&&!cancelled){const k=next++;imgs[k]=await loadImg(...jobs[k]);
       done++;setP(38+done/jobs.length*58,"Finding pictures "+done+"/"+jobs.length)}}));
     aborted();deck=d;setP(98,"Designing slides...");render();
-    return imgs.every(x=>!x)?"Pictures could not be loaded, so emoji cards were used.":""},
+    return usePics&&imgs.every(x=>!x)?"Pictures could not be loaded, so emoji cards were used.":""},
     "Success!","Your presentation is ready. Check the slides below.")};
 
 /* export */
@@ -592,9 +680,9 @@ $("more").onclick=()=>$("menu").showModal();
 $("close").onclick=()=>$("menu").close();
 $("menu").addEventListener("click",e=>{if(e.target.tagName==="BUTTON")$("menu").close()});
 $("print").onclick=()=>setTimeout(()=>window.print(),100);
-$("save").onclick=()=>task($("more"),"Building PowerPoint...",92,async()=>save(await(await post("/api/download",{deck,theme:$("theme").value})).blob(),"presentation.pptx"),"Downloaded","Your PowerPoint file has been saved.");
-$("xlsx").onclick=()=>task($("more"),"Building Excel...",92,async()=>save(await(await post("/api/excel",{deck})).blob(),"presentation.xlsx"),"Downloaded","Your Excel file has been saved.");
-$("pdf").onclick=()=>task($("more"),"Preparing PDF...",0,async()=>{
+$("save").onclick=()=>task($("more"),"Preparing your PowerPoint",92,async()=>save(await(await post("/api/download",{deck,theme:$("theme").value,noimg:!usePics})).blob(),"presentation.pptx"),"Downloaded","Your PowerPoint file has been saved.");
+$("xlsx").onclick=()=>task($("more"),"Preparing your Excel file",92,async()=>save(await(await post("/api/excel",{deck})).blob(),"presentation.xlsx"),"Downloaded","Your Excel file has been saved.");
+$("pdf").onclick=()=>task($("more"),"Preparing your PDF",0,async()=>{
   await document.fonts.ready;
   const list=[...document.querySelectorAll(".stage")],pdf=new jspdf.jsPDF({orientation:"landscape",unit:"mm",format:[297,167.0625]});
   const hold=document.createElement("div");hold.style.cssText="position:fixed;left:-10000px;top:0;width:960px;height:540px";document.body.append(hold);
@@ -606,7 +694,8 @@ $("pdf").onclick=()=>task($("more"),"Preparing PDF...",0,async()=>{
   }finally{hold.remove()}
   aborted();pdf.save("presentation.pdf")},"Downloaded","Your PDF file has been saved.");
 
-/* accounts (admin) */
+/* accounts (admin only: the markup is not even sent to other users) */
+if(ADMIN){
 async function accCall(url,data){const r=await fetch(url,data?{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(data)}:{});
   if(r.status===401||r.status===403){location.href="/login";return null}return r.json().catch(()=>({error:"Server issue. Please try again."}))}
 function accShow(j){
@@ -621,6 +710,7 @@ $("addacc").onclick=async()=>{$("acc").showModal();accShow(await accCall("/api/a
 $("accclose").onclick=()=>$("acc").close();
 $("mkacc").onclick=async()=>{const j=await accCall("/api/accounts",{username:$("nu").value,password:$("np").value});
   if(!j)return;accShow(j);if(!j.error){$("nu").value="";$("np").value=""}};
+}
 </script></body></html>
 """
 
@@ -659,10 +749,12 @@ def logout():
 def home():
     if not allowed():
         return redirect("/login")
-    return (PAGE.replace("__TYPES__", "".join(f"<option>{t}</option>" for t in TYPES))
-                .replace("__THEMES__", "".join(f"<option>{t}</option>" for t in THEMES))
-                .replace("__THEMEJSON__", json.dumps(THEMES))
-                .replace("__ADMIN__", "true" if session.get("admin") else "false")
+    html = PAGE
+    if not admin_only():  # only the master account ever receives the account-management markup
+        html = re.sub(r"<!--ADMIN-->.*?<!--/ADMIN-->", "", html, flags=re.S)
+    return (html.replace("__THEMEJSON__", json.dumps(THEMES))
+                .replace("__TYPELIST__", json.dumps(list(TYPES)))
+                .replace("__ADMIN__", "true" if admin_only() else "false")
                 .replace("__ME__", json.dumps(session.get("user", ""))))
 
 if __name__ == "__main__":
