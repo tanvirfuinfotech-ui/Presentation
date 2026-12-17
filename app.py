@@ -519,16 +519,16 @@ input[type=range]{padding:0;border:0;background:none;accent-color:#5eead4;height
 @keyframes dotp{0%,100%{opacity:.25;transform:scale(.7)}50%{opacity:1;transform:scale(1.15)}}
 #bar{height:6px;margin-top:8px}#fill{background:linear-gradient(90deg,#e8825f,#f6b48f)}
 .promptrow{display:flex;gap:14px;align-items:flex-start}.promptrow textarea{flex:1}
-button.mic{position:relative;flex:none;width:72px;height:72px;margin:0;padding:0;border-radius:50%;color:#062925;display:grid;place-items:center;
+button.mic{position:relative;flex:none;width:46px;height:46px;margin:0;padding:0;border-radius:50%;color:#062925;display:grid;place-items:center;
  background:radial-gradient(circle at 32% 26%,#ffffffcc 0,#ffffff00 34%),radial-gradient(circle at 50% 40%,#8ef5e2,#2fb8a2 70%,#1a7f6f);
- box-shadow:0 8px 0 #12695c,0 18px 26px #000a,inset 0 -6px 10px #0b6b5d88,inset 0 4px 8px #ffffff88;transition:transform .15s,box-shadow .15s}
-button.mic:hover{transform:translateY(-2px)}button.mic:active{transform:translateY(6px);box-shadow:0 2px 0 #12695c,0 8px 12px #000a,inset 0 -6px 10px #0b6b5d88,inset 0 4px 8px #ffffff88}
-button.mic .ring{position:absolute;inset:-6px;border-radius:50%;border:3px solid transparent;pointer-events:none}
-button.mic.live{color:#fff;background:radial-gradient(circle at 32% 26%,#ffffffbb 0,#ffffff00 34%),radial-gradient(circle at 50% 40%,#ff8a9b,#e11d48 70%,#9f1239);box-shadow:0 8px 0 #7f1233,0 18px 26px #000a,inset 0 -6px 10px #7f123388,inset 0 4px 8px #ffffff77}
+ box-shadow:0 5px 0 #12695c,0 10px 14px #000a,inset 0 -4px 6px #0b6b5d88,inset 0 3px 5px #ffffff88;transition:transform .15s,box-shadow .15s}
+button.mic:hover{transform:translateY(-2px)}button.mic:active{transform:translateY(4px);box-shadow:0 1px 0 #12695c,0 4px 8px #000a,inset 0 -4px 6px #0b6b5d88,inset 0 3px 5px #ffffff88}
+button.mic .ring{position:absolute;inset:-4px;border-radius:50%;border:2px solid transparent;pointer-events:none}
+button.mic.live{color:#fff;background:radial-gradient(circle at 32% 26%,#ffffffbb 0,#ffffff00 34%),radial-gradient(circle at 50% 40%,#ff8a9b,#e11d48 70%,#9f1239);box-shadow:0 5px 0 #7f1233,0 10px 14px #000a,inset 0 -4px 6px #7f123388,inset 0 3px 5px #ffffff77}
 button.mic.live .ring{border-color:#fb7185;animation:ringp 1.2s ease-out infinite}
 @keyframes ringp{0%{transform:scale(.9);opacity:1}100%{transform:scale(1.45);opacity:0}}
 #micnote{min-height:1.4em;margin:-4px 0 10px;font-size:13px;color:#fda4af}
-@media(max-width:500px){button.mic{width:60px;height:60px}}
+@media(max-width:500px){button.mic{width:42px;height:42px}}
 #menu{width:min(470px,94vw);padding:22px}
 dialog{background:linear-gradient(150deg,#262e70,#141845);border-color:#ffffff33}
 dialog::backdrop{background:#000b;backdrop-filter:blur(4px)}
@@ -577,7 +577,7 @@ dialog button.tile:hover{transform:translateY(-5px);box-shadow:0 20px 32px #000b
 </div><input type="hidden" id="lang" value="Auto">
 <div class="step"><b>4</b>Describe your topic</div>
 <div class="promptrow"><textarea id="prompt" rows="4" placeholder="Type or speak: what is your presentation about?"></textarea>
-<button type="button" id="mic" class="mic" title="Speak your topic" aria-label="Speak your topic"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3" fill="currentColor" fill-opacity=".25"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v4M8 22h8"/></svg><span class="ring"></span></button></div>
+<button type="button" id="mic" class="mic" title="Speak your topic" aria-label="Speak your topic"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3" fill="currentColor" fill-opacity=".25"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v4M8 22h8"/></svg><span class="ring"></span></button></div>
 <div id="micnote"></div>
 <div class="chips"><button type="button">Climate change for Class 10</button><button type="button">Startup pitch for a food delivery app</button><button type="button">Video editing portfolio</button></div>
 <button id="make">&#10024; Create slides</button><button id="more" type="button" aria-label="Export options" hidden>&#8943;</button><p id="status"></p></div>
