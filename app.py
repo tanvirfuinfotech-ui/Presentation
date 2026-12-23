@@ -1,6 +1,6 @@
 """AI Slide Maker (Flask). Env: GEMINI_API_KEY, PEXELS_API_KEY (photos), optional MASTER_USER / MASTER_PASS.
 Local: pip install -r requirements.txt && python app.py"""
-import hashlib, hmac, io, json, os, re, secrets, tempfile, time
+import base64, hashlib, hmac, io, json, os, re, secrets, tempfile, time
 from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
@@ -126,11 +126,31 @@ def picture(slide, data, x, y, w, h):
     pic.width, pic.height = In(w), In(h)
     effect_3d(pic)
 
+def custom_image(item):
+    """Decode a validated custom picture data URL to image bytes, or None."""
+    if not isinstance(item, dict) or item.get("mediaType") != "picture":
+        return None
+    src = item.get("customImage")
+    if not isinstance(src, str) or not src.startswith("data:image/") or len(src) > 700_000:
+        return None
+    head, sep, b64 = src.partition(",")
+    if not sep or "base64" not in head:
+        return None
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except Exception:
+        return None
+    # python-pptx supports JPEG and PNG reliably; reject anything else.
+    if raw[:3] == b"\xff\xd8\xff" or raw[:8] == b"\x89PNG\r\n\x1a\n":
+        return raw
+    return None
+
 def build(deck, theme, noimg=False):
     bg1, bg2, card, accent, ink = THEMES.get(theme, THEMES["Midnight"])
     slides = deck["slides"][:12]
     topic = str(deck.get("image", ""))
-    jobs = [(topic, "")] + [(str(s.get("image", "")), topic) for s in slides]
+    # Slides with an uploaded picture do not need a stock photo lookup.
+    jobs = [(topic, "")] + [("", "") if custom_image(s) else (str(s.get("image", "")), topic) for s in slides]
     with ThreadPoolExecutor(6) as pool:
         photos = [None] * len(jobs) if noimg else list(pool.map(lambda a: photo(*a), jobs))
     prs = Presentation()
@@ -163,7 +183,7 @@ def build(deck, theme, noimg=False):
     badge(s, deck.get("emoji"), 0.8, 0.8, 1.0, 40)
     box(s, 0.9, 4.45, 2.2, 0.12, accent)
     text(s, 0.8, 4.8, 6.4, 1.5, [str(deck.get("subtitle", ""))], 20, ink)
-    visual(s, photos[0], deck.get("emoji"), 7.5, 0.9, 5.0, 5.7)
+    visual(s, custom_image(deck) or photos[0], deck.get("emoji"), 7.5, 0.9, 5.0, 5.7)
     if deck.get("notes"):
         s.notes_slide.notes_text_frame.text = deck["notes"]
 
@@ -173,7 +193,7 @@ def build(deck, theme, noimg=False):
         badge(s, item.get("emoji"), 0.7, 0.55, 0.9, 28)
         box(s, 0.7, 1.9, 7.0, 5.0, card)
         text(s, 1.0, 2.2, 6.4, 4.4, ["\u2022 " + b for b in bullets], 17 if len(bullets) >= 5 else 20, ink, gap=10)
-        visual(s, data, item.get("emoji"), 8.1, 1.9, 4.5, 5.0)
+        visual(s, custom_image(item) or data, item.get("emoji"), 8.1, 1.9, 4.5, 5.0)
         if item.get("notes"):
             s.notes_slide.notes_text_frame.text = item["notes"]
     out = io.BytesIO()
@@ -305,20 +325,45 @@ def bump(kind):
 def clip(v, n):
     return str(v if v is not None else "")[:n]
 
+def clean_crop(m):
+    if not isinstance(m, dict):
+        return None
+    def num(k, lo, hi, default):
+        try:
+            return max(lo, min(hi, float(m.get(k, default))))
+        except (TypeError, ValueError):
+            return default
+    return {"preset": clip(m.get("preset"), 20), "aspect": num("aspect", 0.2, 6, 1),
+            "zoom": num("zoom", 1, 6, 1), "panX": num("panX", -5000, 5000, 0),
+            "panY": num("panY", -5000, 5000, 0),
+            "w": int(num("w", 1, 2000, 720)), "h": int(num("h", 1, 2000, 720))}
+
 def clean_slide(sl):
     sl = sl if isinstance(sl, dict) else {}
     bl = sl.get("bullets") if isinstance(sl.get("bullets"), list) else []
+    img = clip(sl.get("customImage"), 700_000)
+    if not (img.startswith("data:image/") and ";base64," in img):
+        img = ""
+    media = "picture" if sl.get("mediaType") == "picture" and img else "emoji"
     return {"title": clip(sl.get("title"), 150), "emoji": clip(sl.get("emoji"), 8) or "\u2728",
             "image": clip(sl.get("image"), 80), "notes": clip(sl.get("notes"), 800),
-            "bullets": [clip(b, 200) for b in bl[:6]]}
+            "bullets": [clip(b, 200) for b in bl[:6]],
+            "mediaType": media, "customImage": img,
+            "imageCropMeta": clean_crop(sl.get("imageCropMeta")) if img else None}
 
 def clean_deck(d):
     d = d if isinstance(d, dict) else {}
     sl = d.get("slides") if isinstance(d.get("slides"), list) else []
+    img = clip(d.get("customImage"), 700_000)
+    if not (img.startswith("data:image/") and ";base64," in img):
+        img = ""
     return {"title": clip(d.get("title"), 150), "subtitle": clip(d.get("subtitle"), 250),
             "emoji": clip(d.get("emoji"), 8) or "\u2728", "image": clip(d.get("image"), 80),
             "notes": clip(d.get("notes"), 800), "lang": clip(d.get("lang"), 10),
-            "pics": d.get("pics") is not False, "slides": [clean_slide(x) for x in sl[:12]]}
+            "pics": d.get("pics") is not False,
+            "mediaType": "picture" if d.get("mediaType") == "picture" and img else "emoji",
+            "customImage": img, "imageCropMeta": clean_crop(d.get("imageCropMeta")) if img else None,
+            "slides": [clean_slide(x) for x in sl[:12]]}
 
 def hash_pw(pw, salt):
     return hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), 200_000).hex()
@@ -618,6 +663,8 @@ def regen():
     new = clean_slide(data)
     if not new["bullets"]:
         return jsonify(code="error", error="The AI reply could not be understood. Please try again."), 502
+    # Keep the user's uploaded picture across a text-only rewrite.
+    new["mediaType"], new["customImage"], new["imageCropMeta"] = sl["mediaType"], sl["customImage"], sl["imageCropMeta"]
     bump("regen")
     return jsonify(new)
 
@@ -888,6 +935,27 @@ body::after{right:-18vmax;bottom:-8vmax;top:auto;left:auto;background:#10b981;an
 #quota{font-size:13px;opacity:.8;margin:4px 0 0}
 #ed{width:min(520px,94vw);max-height:92vh;overflow:auto}#ed label{display:block;font-size:13px;margin:0 0 2px}
 .edbtn{display:grid;grid-template-columns:1fr 1fr;gap:12px}.edbtn button{margin:0}
+#ed .seg{margin-bottom:12px}#ed-mediaseg button{display:block;width:auto}
+#ed .names{display:block;margin:0 0 6px}
+.picbox{display:flex;align-items:center;gap:12px;padding:10px;margin:0 0 8px;border-radius:12px;background:#10173a;border:1px dashed #ffffff44;transition:border-color .2s,background .2s}
+.picbox.over{border-color:#5eead4;background:#5eead420}
+#edthumb{width:92px;height:76px;flex:none;border-radius:10px;object-fit:cover;background:#ffffff14;border:1px solid #ffffff2a;box-shadow:0 6px 12px #0006}
+#edph{flex:1;min-width:0;font-size:12.5px;color:#cdd6ff;opacity:.8}
+#edpicacts{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
+#edpicacts button,#ed-choose{display:inline-block;width:auto;margin:0;padding:7px 11px;font:600 12.5px Poppins,sans-serif;border-radius:9px;background:#ffffff22;color:#fff;border:1px solid #ffffff2a;box-shadow:none;cursor:pointer}
+#edpicacts button:hover,#ed-choose:hover{background:#ffffff33}
+#ed-choose{background:linear-gradient(135deg,#5eead4,#8ea2ff);color:#062925;border:0}
+#edpicacts button.rw{background:linear-gradient(135deg,#5eead4,#8ea2ff);color:#062925;border:0}
+#edpicacts button.danger{background:#e11d48;color:#fff;border:0}
+#edpicacts button:disabled{opacity:.35;cursor:not-allowed}
+#ed-picerr{font-size:12.5px;min-height:1.2em;margin:0 0 10px}
+#crop{width:min(520px,94vw);max-height:94vh;overflow:auto}
+#crop .opts{margin-bottom:12px}
+#cropview{position:relative;width:100%;max-width:440px;margin:0 auto 14px;border-radius:12px;overflow:hidden;background:#080d20;border:1px solid #ffffff33;box-shadow:0 18px 30px #0008;touch-action:none;cursor:grab}
+#cropview.grabbing{cursor:grabbing}
+#cropcanvas{display:block;width:100%;height:100%}
+#cropgrid{position:absolute;inset:0;pointer-events:none;box-shadow:inset 0 0 0 2px #5eead4;background:linear-gradient(90deg,transparent 33.2%,#ffffff33 33.3%,#ffffff33 33.5%,transparent 33.6%,transparent 66.4%,#ffffff33 66.5%,#ffffff33 66.7%,transparent 66.8%),linear-gradient(0deg,transparent 33.2%,#ffffff33 33.3%,#ffffff33 33.5%,transparent 33.6%,transparent 66.4%,#ffffff33 66.5%,#ffffff33 66.7%,transparent 66.8%)}
+#crophint{font-size:12px;opacity:.7;text-align:center;margin:-6px 0 12px}
 #hist{width:min(520px,94vw);max-height:90vh;overflow:auto}#acc{width:min(600px,94vw);max-height:90vh;overflow:auto}
 #hlist .hrow{display:flex;gap:8px;align-items:center;padding:10px 0;border-top:1px solid #ffffff22}.hrow .ht{flex:1;min-width:0}
 .hrow b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.hrow small{opacity:.65}
@@ -949,12 +1017,35 @@ body::after{right:-18vmax;bottom:-8vmax;top:auto;left:auto;background:#10b981;an
 </div></dialog>
 <dialog id="ed"><div class="dh"><div><h3 id="edtitle">Edit slide</h3><p>Changes are saved automatically</p></div></div>
 <label>Title<input id="ed-t" maxlength="150"></label>
-<label>Emoji<input id="ed-e" maxlength="8"></label>
+<label>Visual<div class="seg" id="ed-mediaseg"><button type="button" data-v="emoji" class="on">Emoji</button><button type="button" data-v="picture">Picture</button></div></label>
+<label id="ed-el">Emoji<input id="ed-e" maxlength="8"></label>
+<div id="ed-pl" hidden>
+ <span class="names">Custom picture</span>
+ <div class="picbox" id="ed-drop">
+  <img id="edthumb" alt="Cropped picture" hidden>
+  <span id="edph">Drop a picture here or choose a file</span>
+  <div id="edpicacts">
+   <button id="ed-choose" type="button">Choose picture</button>
+   <button id="ed-crop" type="button">Crop / Resize</button>
+   <button id="ed-remove" type="button" class="danger">Remove</button>
+  </div>
+ </div>
+ <input type="file" id="ed-file" accept="image/*" hidden>
+ <p id="ed-picerr" class="err"></p>
+</div>
 <label id="ed-sl" hidden>Subtitle<input id="ed-s" maxlength="250"></label>
 <label id="ed-bl">Points (one per line, up to 6)<textarea id="ed-b" rows="6"></textarea></label>
-<label>Picture keywords (English works best)<input id="ed-i" maxlength="80"></label>
+<label>Picture keywords (fallback for stock photos)<input id="ed-i" maxlength="80"></label>
 <label>Speaker notes<textarea id="ed-n" rows="3"></textarea></label>
 <div class="edbtn"><button id="ed-save" type="button">Save</button><button id="ed-cancel" type="button" class="plain">Cancel</button></div></dialog>
+<dialog id="crop"><div class="dh"><div><h3>Crop picture</h3><p>Fit your picture to the slide's visual area</p></div><button id="crop-x" class="x" type="button" aria-label="Close">&#10005;</button></div>
+ <div class="opts">
+  <label>Shape<select id="crop-ratio"><option value="slot">Slide visual slot</option><option value="16:9">16:9</option><option value="4:3">4:3</option><option value="1:1">1:1</option><option value="free">Original</option></select></label>
+  <label>Zoom<input id="crop-zoom" type="range" min="1" max="4" step="0.01" value="1"></label>
+ </div>
+ <div id="cropview"><canvas id="cropcanvas"></canvas><div id="cropgrid"></div></div>
+ <p id="crophint">Drag the picture to reposition &middot; scroll to zoom</p>
+ <div class="edbtn"><button id="crop-ok" type="button">Apply crop</button><button id="crop-cancel" type="button" class="plain">Cancel</button></div></dialog>
 <dialog id="hist"><div class="dh"><div><h3>My presentations</h3><p>Saved automatically after you create them</p></div><button id="histx" class="x" type="button" aria-label="Close">&#10005;</button></div><div id="hlist"></div></dialog>
 <dialog id="pop"><div id="popicon"></div><h3 id="poptitle"></h3><p id="popmsg"></p><button id="popok">OK</button></dialog>
 <!--ADMIN--><dialog id="acc"><h3>Accounts</h3><input id="nu" placeholder="New username" autocomplete="off"><input id="np" type="password" placeholder="New password (min 6 characters)" autocomplete="new-password">
@@ -1026,7 +1117,8 @@ function slideEl(item,i,t){
     lines.forEach(l=>{const p=document.createElement("div");p.textContent=l;p.style.fontFamily=fam(l,o.head);p.style.marginBottom=(o.gap||0)+"px";d.append(p)})};
   const badge=(x,y,d,size)=>{const b=box(x,y,d,d,{borderRadius:"50%",background:acc,color:bg1,boxShadow:shadow,display:"flex",alignItems:"center",justifyContent:"center",fontSize:size+"px",fontFamily:EMO});b.textContent=item.emoji||"\u2728"};
   const visual=(x,y,w,h)=>{const v=box(x,y,w,h,{boxShadow:shadow,overflow:"hidden"});
-    if(imgs[i]){const im=document.createElement("img");im.src=imgs[i];im.style.cssText="width:100%;height:100%;object-fit:cover;display:block";v.append(im)}
+    const src=item.mediaType==="picture"&&validImageUrl(item.customImage)?item.customImage:imgs[i];
+    if(src){const im=document.createElement("img");im.src=src;im.style.cssText="width:100%;height:100%;object-fit:cover;display:block";v.append(im)}
     else{Object.assign(v.style,{background:card,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"96px",fontFamily:EMO,borderRadius:"29px"});v.textContent=item.emoji||"\u2728"}};
   if(cover){
     badge(.8,.8,1,40);txt(.8,1.9,6.4,2.4,[item.title],40,{bold:1,head:1,mid:1});
@@ -1082,9 +1174,18 @@ $("mic").onclick=()=>{
   try{rec.start()}catch(e){}};
 
 /* create */
-function cleanSlide(s){s=s||{};return{title:String(s.title||""),emoji:String(s.emoji||"\u2728"),image:String(s.image||""),notes:String(s.notes||""),bullets:(Array.isArray(s.bullets)?s.bullets:[]).slice(0,6).map(String)}}
-function cleanDeck(d){return{title:String(d.title||""),subtitle:String(d.subtitle||""),emoji:String(d.emoji||"\u2728"),image:String(d.image||""),notes:String(d.notes||""),lang:d.lang||"",pics:d.pics!==false,slides:d.slides.slice(0,12).map(cleanSlide)}}
-async function fetchImgs(d,from,span){const jobs=[[d.image,""],...d.slides.map(s=>[s.image,d.image])];imgs=new Array(jobs.length).fill(null);if(!d.pics)return;
+/** @typedef {'emoji'|'picture'} MediaType @typedef {{preset:string,aspect:number,zoom:number,panX:number,panY:number,w:number,h:number}} CropMeta @typedef {{mediaType:MediaType,customImage:string,imageCropMeta:CropMeta|null}} SlideMedia */
+const validImageUrl=s=>typeof s==="string"&&s.startsWith("data:image/")&&s.includes(";base64,");
+function cleanSlide(s){s=s||{};return{title:String(s.title||""),emoji:String(s.emoji||"\u2728"),image:String(s.image||""),notes:String(s.notes||""),bullets:(Array.isArray(s.bullets)?s.bullets:[]).slice(0,6).map(String),
+   customImage:validImageUrl(s.customImage)?s.customImage:"",mediaType:s.mediaType==="picture"&&validImageUrl(s.customImage)?"picture":"emoji",
+   imageCropMeta:validImageUrl(s.customImage)&&s.imageCropMeta&&typeof s.imageCropMeta==="object"?s.imageCropMeta:null}}
+function cleanDeck(d){return{title:String(d.title||""),subtitle:String(d.subtitle||""),emoji:String(d.emoji||"\u2728"),image:String(d.image||""),notes:String(d.notes||""),lang:d.lang||"",pics:d.pics!==false,
+  customImage:validImageUrl(d.customImage)?d.customImage:"",mediaType:d.mediaType==="picture"&&validImageUrl(d.customImage)?"picture":"emoji",
+  imageCropMeta:validImageUrl(d.customImage)&&d.imageCropMeta&&typeof d.imageCropMeta==="object"?d.imageCropMeta:null,
+  slides:d.slides.slice(0,12).map(cleanSlide)}}
+async function fetchImgs(d,from,span){const own=s=>s.mediaType==="picture"&&validImageUrl(s.customImage);
+  const jobs=[own(d)?["",""]:[d.image,""],...d.slides.map(s=>own(s)?["",""]:[s.image,d.image])];
+  imgs=new Array(jobs.length).fill(null);if(!d.pics)return;
   setP(from,"Finding pictures 0/"+jobs.length);let done=0,next=0;
   await Promise.all([0,1,2,3].map(async()=>{while(next<jobs.length&&!cancelled){const k=next++;imgs[k]=await loadImg(...jobs[k]);done++;setP(from+done/jobs.length*span,"Finding pictures "+done+"/"+jobs.length)}}))}
 async function loadImg(q,t){try{const r=await fetch("/api/photo?q="+encodeURIComponent(q)+"&t="+encodeURIComponent(t),{signal:ctl.signal});
@@ -1141,7 +1242,7 @@ const getItem=i=>i===0?deck:deck.slides[i-1];
 function render(){
   const box=$("preview");box.textContent="";if(!deck)return;
   const t=THEMES[$("theme").value],n=deck.slides.length;
-  [{title:deck.title,sub:deck.subtitle,emoji:deck.emoji},...deck.slides].forEach((item,i)=>{
+  [{title:deck.title,sub:deck.subtitle,emoji:deck.emoji,notes:deck.notes,mediaType:deck.mediaType,customImage:deck.customImage},...deck.slides].forEach((item,i)=>{
     const w=document.createElement("div");w.className="slidewrap";
     const h=document.createElement("div");h.className="holder";h.append(slideEl(item,i,t));
     const tb=document.createElement("div");tb.className="tb";
@@ -1161,19 +1262,114 @@ function rewrite(i,btn){const ins=prompt("How should this slide change? (optiona
     if(usePics&&(deck.slides[i-1].image!==old.image||!imgs[i]))imgs[i]=await loadImg(deck.slides[i-1].image,deck.image);
     aborted();render();scheduleSave();loadQuota()})}
 
-/* slide editor */
-let edI=0;
+/* slide editor: Emoji / custom Picture with interactive crop */
+let edI=0,edDraft=null;
+const MAX_PIC=10*1024*1024,MAX_DATA=650000,RATIOS=["slot","16:9","4:3","1:1","free"];
+const slotAspect=i=>i===0?5/5.7:4.5/5;
+function edErr(msg){$("ed-picerr").textContent=msg||""}
+function edMediaUI(){
+  const m=edDraft.mediaType,has=validImageUrl(edDraft.customImage);
+  document.querySelectorAll("#ed-mediaseg button").forEach(b=>b.classList.toggle("on",b.dataset.v===m));
+  $("ed-el").hidden=m!=="emoji";$("ed-pl").hidden=m!=="picture";
+  if(has){$("edthumb").src=edDraft.customImage;$("edthumb").hidden=false;$("edph").hidden=true}
+  else{$("edthumb").removeAttribute("src");$("edthumb").hidden=true;$("edph").hidden=false;
+    $("edph").textContent=edDraft.customImage?"Saved picture could not be read. Choose a new one.":"Drop a picture here or choose a file"}
+  $("ed-crop").disabled=!has;$("ed-remove").disabled=!has;
+}
 function openEd(i){edI=i;const it=getItem(i),cover=i===0;
+  edDraft={mediaType:it.mediaType==="picture"&&validImageUrl(it.customImage)?"picture":"emoji",
+    customImage:validImageUrl(it.customImage)?it.customImage:"",imageCropMeta:it.imageCropMeta||null};
   $("edtitle").textContent=cover?"Edit title slide":"Edit slide "+i;
   $("ed-t").value=it.title;$("ed-e").value=it.emoji;$("ed-i").value=it.image||"";$("ed-n").value=it.notes||"";
   $("ed-sl").hidden=!cover;$("ed-bl").hidden=cover;$("ed-s").value=cover?it.subtitle:"";$("ed-b").value=cover?"":it.bullets.join("\n");
-  $("ed").showModal()}
+  edErr("");edMediaUI();$("ed").showModal()}
 $("ed-cancel").onclick=()=>$("ed").close();
 $("ed-save").onclick=async()=>{const it=getItem(edI),cover=edI===0,oldImg=it.image;
   it.title=$("ed-t").value.trim()||it.title;it.emoji=$("ed-e").value.trim().slice(0,8)||it.emoji;it.image=$("ed-i").value.trim().slice(0,80);it.notes=$("ed-n").value.trim().slice(0,800);
+  it.mediaType=edDraft.mediaType;it.customImage=edDraft.customImage;it.imageCropMeta=edDraft.imageCropMeta;
   if(cover)it.subtitle=$("ed-s").value.trim();else{const b=$("ed-b").value.split("\n").map(x=>x.trim()).filter(Boolean).slice(0,6);if(b.length)it.bullets=b}
   $("ed").close();render();scheduleSave();
-  if(usePics&&it.image&&it.image!==oldImg){ctl=new AbortController();cancelled=false;imgs[edI]=await loadImg(it.image,cover?"":deck.image);render()}};
+  if(usePics&&!it.customImage&&it.image&&it.image!==oldImg){ctl=new AbortController();cancelled=false;imgs[edI]=await loadImg(it.image,cover?"":deck.image);render()}};
+document.querySelectorAll("#ed-mediaseg button").forEach(b=>b.onclick=()=>{edDraft.mediaType=b.dataset.v;edErr("");edMediaUI()});
+$("ed-choose").onclick=()=>$("ed-file").click();
+$("ed-file").onchange=()=>{const f=$("ed-file").files[0];if(f)acceptFile(f);$("ed-file").value=""};
+function acceptFile(f){
+  edErr("");
+  if(!f.type||!f.type.startsWith("image/"))return edErr("Please choose an image file (JPG, PNG, WebP or GIF).");
+  if(f.size>MAX_PIC)return edErr("That image is too large (max 10 MB). Please choose a smaller file.");
+  const url=URL.createObjectURL(f),img=new Image();
+  img.onload=()=>{URL.revokeObjectURL(url);openCrop(img,{preset:"slot",zoom:1,panX:0,panY:0})};
+  img.onerror=()=>{URL.revokeObjectURL(url);edErr("That file could not be read as an image. Please try another file.")};
+  img.src=url;
+}
+function reopenCrop(){
+  if(!validImageUrl(edDraft.customImage))return;
+  const img=new Image();
+  img.onload=()=>openCrop(img,edDraft.imageCropMeta||{preset:"slot",zoom:1,panX:0,panY:0});
+  img.onerror=()=>edErr("Could not open the saved picture for cropping.");
+  img.src=edDraft.customImage;
+}
+$("ed-crop").onclick=reopenCrop;
+$("ed-remove").onclick=()=>{edDraft.customImage="";edDraft.imageCropMeta=null;edErr("");edMediaUI()};
+const dz=$("ed-drop");
+["dragenter","dragover"].forEach(ev=>dz.addEventListener(ev,e=>{e.preventDefault();if(edDraft.mediaType==="picture")dz.classList.add("over")}));
+["dragleave","drop"].forEach(ev=>dz.addEventListener(ev,e=>{e.preventDefault();dz.classList.remove("over")}));
+dz.addEventListener("drop",e=>{if(edDraft.mediaType!=="picture")return;const f=e.dataTransfer&&e.dataTransfer.files[0];if(f)acceptFile(f)});
+
+/* crop modal: drag to pan, wheel or slider to zoom, aspect presets */
+const cropView=$("cropview"),cropCv=$("cropcanvas"),cropCtx=cropCv.getContext("2d");
+let crop=null,cropDraw=null,drag=null;
+function cropAspect(){const r=crop.ratio;
+  if(r==="slot")return slotAspect(edI);
+  if(r==="free")return crop.img.naturalWidth/crop.img.naturalHeight;
+  const [a,b]=r.split(":").map(Number);return a/b}
+function cropBox(){const a=cropAspect(),mw=420,mh=340;let w=Math.min(mw,mh*a),h=w/a;
+  if(h>mh){h=mh;w=h*a}return{w:Math.max(80,Math.round(w)),h:Math.max(80,Math.round(h))}}
+function drawCrop(){const {w,h}=cropBox();
+  if(cropCv.width!==w||cropCv.height!==h){cropCv.width=w;cropCv.height=h}
+  cropView.style.width=w+"px";cropView.style.height=h+"px";
+  const s=Math.max(w/crop.img.naturalWidth,h/crop.img.naturalHeight)*crop.zoom;
+  const dw=crop.img.naturalWidth*s,dh=crop.img.naturalHeight*s;
+  crop.panX=Math.max(-Math.max(0,(dw-w)/2),Math.min(Math.max(0,(dw-w)/2),crop.panX));
+  crop.panY=Math.max(-Math.max(0,(dh-h)/2),Math.min(Math.max(0,(dh-h)/2),crop.panY));
+  const dx=(w-dw)/2+crop.panX,dy=(h-dh)/2+crop.panY;
+  cropCtx.fillStyle="#080d20";cropCtx.fillRect(0,0,w,h);cropCtx.drawImage(crop.img,dx,dy,dw,dh);
+  cropDraw={w,h,dx,dy,dw,dh};
+}
+function openCrop(img,meta){crop={img,ratio:RATIOS.includes(meta&&meta.preset)?meta.preset:"slot",
+    zoom:Math.max(1,Math.min(4,parseFloat(meta&&meta.zoom)||1)),panX:parseFloat(meta&&meta.panX)||0,panY:parseFloat(meta&&meta.panY)||0};
+  $("crop-ratio").value=crop.ratio;$("crop-zoom").value=crop.zoom;drawCrop();$("crop").showModal();
+}
+function closeCrop(){drag=null;crop=null;$("crop").close()}
+$("crop-ratio").onchange=()=>{crop.ratio=$("crop-ratio").value;drawCrop()};
+$("crop-zoom").oninput=()=>{crop.zoom=parseFloat($("crop-zoom").value)||1;drawCrop()};
+cropView.addEventListener("wheel",e=>{e.preventDefault();crop.zoom=Math.max(1,Math.min(4,crop.zoom*(e.deltaY<0?1.08:1/1.08)));
+  $("crop-zoom").value=crop.zoom;drawCrop()},{passive:false});
+cropView.addEventListener("pointerdown",e=>{drag={x:e.clientX,y:e.clientY,px:crop.panX,py:crop.panY};
+  cropView.classList.add("grabbing");cropView.setPointerCapture(e.pointerId)});
+cropView.addEventListener("pointermove",e=>{if(!drag)return;crop.panX=drag.px+e.clientX-drag.x;crop.panY=drag.py+e.clientY-drag.y;drawCrop()});
+["pointerup","pointercancel"].forEach(ev=>cropView.addEventListener(ev,()=>{drag=null;cropView.classList.remove("grabbing")}));
+$("crop-cancel").onclick=closeCrop;$("crop-x").onclick=closeCrop;
+$("crop").addEventListener("close",()=>{drag=null;crop=null});
+$("crop-ok").onclick=()=>{const {w,h,dx,dy,dw,dh}=cropDraw,iw=crop.img.naturalWidth,ih=crop.img.naturalHeight;
+  const scale=iw/dw,sx=Math.max(0,-dx*scale),sy=Math.max(0,-dy*scale);
+  const sw=Math.min(iw-sx,w*scale),sh=Math.min(ih-sy,h*scale);
+  const ratio=w/h,maxSide=720;let cw=Math.round(maxSide*Math.min(1,ratio)),ch=Math.round(cw/ratio);
+  if(ch>maxSide){ch=maxSide;cw=Math.round(ch*ratio)}
+  let q=0.82,data="";
+  for(let k=0;k<4;k++){
+    const c=document.createElement("canvas");c.width=Math.max(64,Math.round(cw));c.height=Math.max(64,Math.round(ch));
+    const x=c.getContext("2d");x.fillStyle="#fff";x.fillRect(0,0,c.width,c.height);
+    x.drawImage(crop.img,sx,sy,sw,sh,0,0,c.width,c.height);
+    data=c.toDataURL("image/jpeg",q);
+    if(data.length<=MAX_DATA)break;
+    q=Math.max(0.45,q-0.12);cw*=0.8;ch*=0.8;
+  }
+  edDraft.customImage=data;edDraft.mediaType="picture";
+  edDraft.imageCropMeta={preset:crop.ratio,aspect:+(w/h).toFixed(4),zoom:+crop.zoom.toFixed(3),
+    panX:Math.round(crop.panX),panY:Math.round(crop.panY),w:Math.max(64,Math.round(cw)),h:Math.max(64,Math.round(ch))};
+  edErr("");edMediaUI();closeCrop();
+};
 
 /* my presentations */
 const fmtDate=sec=>new Date(sec*1000).toLocaleString([],{day:"numeric",month:"short",hour:"numeric",minute:"2-digit"});
@@ -1200,7 +1396,7 @@ function openHist(id){$("hist").close();
 
 /* presenter mode */
 let pmI=0,pmNotes=false;
-function pmShow(){const t=THEMES[$("theme").value],items=[{title:deck.title,sub:deck.subtitle,emoji:deck.emoji},...deck.slides];
+function pmShow(){const t=THEMES[$("theme").value],items=[{title:deck.title,sub:deck.subtitle,emoji:deck.emoji,notes:deck.notes,mediaType:deck.mediaType,customImage:deck.customImage},...deck.slides];
   pmI=Math.max(0,Math.min(items.length-1,pmI));
   const st=$("pmstage");st.textContent="";st.append(slideEl(items[pmI],pmI,t));
   const sc=Math.min(innerWidth/960,(innerHeight-70)/540);st.style.transform=`translate(-50%,-50%) scale(${sc})`;
