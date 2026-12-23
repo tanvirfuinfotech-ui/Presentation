@@ -175,6 +175,8 @@ def build(deck, theme, noimg=False):
     bg1, bg2, card, accent, ink = THEMES.get(theme, THEMES["Midnight"])
     slides = deck["slides"][:12]
     topic = str(deck.get("image", ""))
+    mode = deck.get("visual") or ("emoji" if deck.get("pics") is False else "photo")
+    noimg = noimg or mode != "photo"
     # Slides with an uploaded picture do not need a stock photo lookup.
     jobs = [(topic, "")] + [("", "") if custom_image(s) else (str(s.get("image", "")), topic) for s in slides]
     with ThreadPoolExecutor(6) as pool:
@@ -197,6 +199,8 @@ def build(deck, theme, noimg=False):
         return s
 
     def badge(s, emoji, x, y, d, size):
+        if mode != "emoji":
+            return
         c = box(s, x, y, d, d, accent, MSO_SHAPE.OVAL)
         write(c, [emoji or "\u2728"], size, bg1, face="Segoe UI Emoji", align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
 
@@ -216,28 +220,33 @@ def build(deck, theme, noimg=False):
             else:
                 picture(s, data, x, y, w, h)
             return
+        if mode != "emoji":
+            return
         cx, cy, d = x + w / 2, y + h / 2, min(w, h)
         for k, alpha in ((1.0, 0.10), (0.8, 0.18)):
             soft(s, cx - d * k / 2, cy - d * k / 2, d * k, d * k, accent, alpha)
         c = box(s, cx - d * 0.3, cy - d * 0.3, d * 0.6, d * 0.6, card, MSO_SHAPE.OVAL)
         write(c, [emoji or "\u2728"], 96, ink, face="Segoe UI Emoji", align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
 
-    s = new(str(deck.get("title", "")), 0.8, 2.3, 6.4, 2.2, 50 if len(str(deck.get("title", ""))) <= 32 else 40)
+    cover_has = mode == "emoji" or bool(custom_image(deck) or photos[0])
+    wide = 6.4 if cover_has else 11.5
+    s = new(str(deck.get("title", "")), 0.8, 2.3, wide, 2.2, 50 if len(str(deck.get("title", ""))) <= 32 else 40)
     s.shapes.title.text_frame.vertical_anchor = MSO_ANCHOR.BOTTOM
     badge(s, deck.get("emoji"), 0.8, 1.1, 1.0, 40)
     box(s, 0.9, 4.7, 2.2, 0.12, accent)
-    text(s, 0.8, 5.05, 6.4, 1.6, [str(deck.get("subtitle", ""))], 24, ink)
+    text(s, 0.8, 5.05, wide, 1.6, [str(deck.get("subtitle", ""))], 24, ink)
     visual(s, photos[0], deck.get("emoji"), 7.5, 0.9, 5.0, 5.7, custom_image(deck))
     if deck.get("notes"):
         s.notes_slide.notes_text_frame.text = deck["notes"]
 
     for item, data in zip(slides, photos[1:]):
         bullets = [str(b) for b in item.get("bullets", [])[:6]]
-        s = new(str(item.get("title", "")), 1.8, 0.45, 9.4, 1.1, 36 if len(str(item.get("title", ""))) <= 42 else 30)
+        has = mode == "emoji" or bool(custom_image(item) or data)
+        s = new(str(item.get("title", "")), 1.8 if mode == "emoji" else 0.7, 0.45, 9.4, 1.1, 36 if len(str(item.get("title", ""))) <= 42 else 30)
         badge(s, item.get("emoji"), 0.7, 0.55, 0.9, 28)
-        box(s, 0.7, 1.9, 7.0, 5.0, card)
+        box(s, 0.7, 1.9, 7.0 if has else 11.9, 5.0, card)
         soft(s, 0.7, 2.5, 0.09, 3.8, accent, 1, MSO_SHAPE.RECTANGLE)
-        text(s, 1.0, 2.2, 6.4, 4.4, ["\u2022 " + b for b in bullets], (19 if len(bullets) >= 5 else 23) - (2 if len("".join(bullets)) > 260 else 0), ink, gap=10, anchor=MSO_ANCHOR.MIDDLE)
+        text(s, 1.0, 2.2, 6.4 if has else 11.3, 4.4, ["\u2022 " + b for b in bullets], (19 if len(bullets) >= 5 else 23) - (2 if len("".join(bullets)) > 260 else 0), ink, gap=10, anchor=MSO_ANCHOR.MIDDLE)
         visual(s, data, item.get("emoji"), 8.1, 1.9, 4.5, 5.0, custom_image(item))
         if item.get("notes"):
             s.notes_slide.notes_text_frame.text = item["notes"]
@@ -406,6 +415,7 @@ def clean_deck(d):
             "emoji": clip(d.get("emoji"), 8) or "\u2728", "image": clip(d.get("image"), 80),
             "notes": clip(d.get("notes"), 800), "lang": clip(d.get("lang"), 10),
             "pics": d.get("pics") is not False,
+            "visual": d.get("visual") if d.get("visual") in ("photo", "emoji", "text") else ("emoji" if d.get("pics") is False else "photo"),
             "mediaType": "picture" if d.get("mediaType") == "picture" and img else "emoji",
             "customImage": img, "imageCropMeta": clean_crop(d.get("imageCropMeta")) if img else None,
             "slides": [clean_slide(x) for x in sl[:12]]}
@@ -1021,6 +1031,8 @@ body::after{right:-18vmax;bottom:-8vmax;top:auto;left:auto;background:#10b981;an
  .tb button{flex:1 1 calc(33% - 8px)}.chips button{font-size:12px}.fmt{gap:12px}.ti{width:60px;height:60px}
  .pmbar button{padding:8px 12px}#pmnotes{font-size:16px}}
 @media print{.tb,#pm,#quota{display:none!important}.slidewrap{margin:0}}
+.ticks{display:flex;flex-direction:column;gap:6px}.tick{display:flex;flex-direction:row;align-items:center;gap:10px;margin:0;padding:10px 12px;border-radius:12px;background:#131a3f;border:1px solid #ffffff2b;cursor:pointer}
+.tick:has(:checked){border-color:#5eead4}.tick input{appearance:auto;width:18px;height:18px;margin:0;padding:0;flex:none;accent-color:#14b8a6}
 </style></head><body><main>
 <header class="top"><div class="tools"><span id="me"></span>
 <button class="icon" id="histbtn" title="My presentations" aria-label="My presentations"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>
@@ -1039,7 +1051,7 @@ body::after{right:-18vmax;bottom:-8vmax;top:auto;left:auto;background:#10b981;an
 <label>Audience<select id="aud"></select></label>
 <label>Detail<select id="detail"><option>Balanced (4-5 points)</option><option>Concise (3-4 points)</option><option>Detailed (5-6 points)</option></select></label>
 <label>Number of slides: <b id="cval">7</b><input id="count" type="range" min="3" max="12" value="7"></label>
-<label>Pictures<div class="pic"><span>Add a photo to every slide</span><span class="switch"><input type="checkbox" id="pics" checked><i></i></span></div></label>
+<div class="ticks" role="radiogroup" aria-label="Slide visuals"><span>Slide visuals</span><label class="tick"><input type="radio" name="visual" value="photo" checked><span>Photos that match the topic</span></label><label class="tick"><input type="radio" name="visual" value="emoji"><span>Emoji</span></label><label class="tick"><input type="radio" name="visual" value="text"><span>Text only</span></label></div>
 </div><input type="hidden" id="lang" value="Auto">
 <div class="step"><b>4</b>Describe your topic</div>
 <div class="promptrow"><textarea id="prompt" rows="4" placeholder="Type or speak: what is your presentation about?"></textarea>
@@ -1160,10 +1172,12 @@ function slideEl(item,i,t){
     const d=box(x,y,w,h,{padding:"3.6px 7.2px",overflow:"hidden",fontSize:size+"px",lineHeight:"1.2",display:"flex",flexDirection:"column",
       justifyContent:o.end?"flex-end":o.mid?"center":"flex-start",fontWeight:o.bold?"700":"400"});
     lines.forEach(l=>{const p=document.createElement("div");p.textContent=l;p.style.fontFamily=fam(l,o.head);p.style.marginBottom=(o.gap||0)+"px";d.append(p)})};
-  const badge=(x,y,d,size)=>{const b=box(x,y,d,d,{borderRadius:"50%",background:acc,color:bg1,boxShadow:shadow,display:"flex",alignItems:"center",justifyContent:"center",fontSize:size+"px",fontFamily:EMO});b.textContent=item.emoji||"\u2728"};
+  const mode=deck.visual,own=item.mediaType==="picture"&&validImageUrl(item.customImage),has=mode==="emoji"||own||(mode==="photo"&&!!imgs[i]);
+  const badge=(x,y,d,size)=>{if(mode!=="emoji")return;const b=box(x,y,d,d,{borderRadius:"50%",background:acc,color:bg1,boxShadow:shadow,display:"flex",alignItems:"center",justifyContent:"center",fontSize:size+"px",fontFamily:EMO});b.textContent=item.emoji||"\u2728"};
   const soft=(x,y,w,h,a,round=true)=>box(x,y,w,h,{background:acc+Math.round(a*255).toString(16).padStart(2,"0"),borderRadius:round?"50%":"0"});
   const visual=(x,y,w,h)=>{
-    const own=item.mediaType==="picture"&&validImageUrl(item.customImage),r=own&&item.imageCropMeta&&+item.imageCropMeta.aspect;
+    if(!has)return;
+    const r=own&&item.imageCropMeta&&+item.imageCropMeta.aspect;
     if(r>0){const nw=Math.min(w,h*r),nh=nw/r;x+=(w-nw)/2;y+=(h-nh)/2;w=nw;h=nh}
     const src=own?item.customImage:imgs[i];
     if(src){soft(x+.2,y+.2,w,h,.35,false);
@@ -1175,13 +1189,13 @@ function slideEl(item,i,t){
   soft(10.9,-1.9,4.2,4.2,.12);soft(-1.5,6,3,3,.12);soft(0,0,.14,7.5,1,false);
   for(let k=0;k<18;k++)soft(11.5+(k%6)*.26,.45+Math.floor(k/6)*.26,.07,.07,.55);
   if(cover){
-    badge(.8,1.1,1,40);txt(.8,2.3,6.4,2.2,[item.title],item.title.length<=32?50:40,{bold:1,head:1,end:1});
-    box(.9,4.7,2.2,.12,{background:acc,borderRadius:"6px"});txt(.8,5.05,6.4,1.6,[item.sub||""],24);visual(7.5,.9,5,5.7);
+    badge(.8,1.1,1,40);txt(.8,2.3,has?6.4:11.5,2.2,[item.title],item.title.length<=32?50:40,{bold:1,head:1,end:1});
+    box(.9,4.7,2.2,.12,{background:acc,borderRadius:"6px"});txt(.8,5.05,has?6.4:11.5,1.6,[item.sub||""],24);visual(7.5,.9,5,5.7);
   }else{
     const b=item.bullets.slice(0,6),size=(b.length>=5?19:23)-(b.join("").length>260?2:0);
-    txt(1.8,.45,9.4,1.1,[item.title],item.title.length<=42?36:30,{bold:1,head:1,mid:1});badge(.7,.55,.9,28);
-    box(.7,1.9,7,5,{background:card,borderRadius:"29px",boxShadow:shadow});soft(.7,2.5,.09,3.8,1,false);
-    txt(1,2.2,6.4,4.4,b.map(x=>"\u2022 "+x),size,{gap:10,mid:1});visual(8.1,1.9,4.5,5);
+    txt(mode==="emoji"?1.8:.7,.45,9.4,1.1,[item.title],item.title.length<=42?36:30,{bold:1,head:1,mid:1});badge(.7,.55,.9,28);
+    box(.7,1.9,has?7:11.9,5,{background:card,borderRadius:"29px",boxShadow:shadow});soft(.7,2.5,.09,3.8,1,false);
+    txt(1,2.2,has?6.4:11.3,4.4,b.map(x=>"\u2022 "+x),size,{gap:10,mid:1});visual(8.1,1.9,4.5,5);
   }
   return st}
 function fit(){document.querySelectorAll(".holder").forEach(h=>{h.firstChild.style.transform=`scale(${h.clientWidth/960})`})}
@@ -1233,7 +1247,7 @@ const validImageUrl=s=>typeof s==="string"&&s.startsWith("data:image/")&&s.inclu
 function cleanSlide(s){s=s||{};return{title:String(s.title||""),emoji:String(s.emoji||"\u2728"),image:String(s.image||""),notes:String(s.notes||""),bullets:(Array.isArray(s.bullets)?s.bullets:[]).slice(0,6).map(String),
    customImage:validImageUrl(s.customImage)?s.customImage:"",mediaType:s.mediaType==="picture"&&validImageUrl(s.customImage)?"picture":"emoji",
    imageCropMeta:validImageUrl(s.customImage)&&s.imageCropMeta&&typeof s.imageCropMeta==="object"?s.imageCropMeta:null}}
-function cleanDeck(d){return{title:String(d.title||""),subtitle:String(d.subtitle||""),emoji:String(d.emoji||"\u2728"),image:String(d.image||""),notes:String(d.notes||""),lang:d.lang||"",pics:d.pics!==false,
+function cleanDeck(d){return{title:String(d.title||""),subtitle:String(d.subtitle||""),emoji:String(d.emoji||"\u2728"),image:String(d.image||""),notes:String(d.notes||""),lang:d.lang||"",pics:d.pics!==false,visual:["photo","emoji","text"].includes(d.visual)?d.visual:d.pics===false?"emoji":"photo",
   customImage:validImageUrl(d.customImage)?d.customImage:"",mediaType:d.mediaType==="picture"&&validImageUrl(d.customImage)?"picture":"emoji",
   imageCropMeta:validImageUrl(d.customImage)&&d.imageCropMeta&&typeof d.imageCropMeta==="object"?d.imageCropMeta:null,
   slides:d.slides.slice(0,12).map(cleanSlide)}}
@@ -1255,10 +1269,10 @@ $("make").onclick=()=>{
     for(let a=1;;a++){try{d=await(await post("/api/generate",data)).json();break}
       catch(e){if(e.code==="busy"&&a<3&&!cancelled){setP(cur,"Server is busy, trying again ("+(a+1)+"/3)...");await new Promise(r=>setTimeout(r,4000));aborted();continue}throw e}}
     if(!d||!Array.isArray(d.slides)||!d.slides.length){const x=Error("The AI reply could not be understood. Please try again.");throw x}
-    deck=cleanDeck(d);deck.lang=$("lang").value;deck.pics=$("pics").checked;usePics=deck.pics;curId=null;
+    deck=cleanDeck(d);deck.lang=$("lang").value;deck.visual=document.querySelector("input[name=visual]:checked").value;deck.pics=deck.visual==="photo";usePics=deck.pics;curId=null;
     await fetchImgs(deck,38,58);
     aborted();setP(98,"Designing slides...");render();await saveNow();loadQuota();
-    return usePics&&imgs.every(x=>!x)?"Pictures could not be loaded, so emoji cards were used.":""},
+    return usePics&&imgs.every(x=>!x)?"Photos could not be loaded, so these slides are text only. Check PEXELS_API_KEY in Vercel.":""},
     "Success!","Your presentation is ready. Check the slides below.")};
 
 /* export */
@@ -1445,7 +1459,7 @@ function pickTheme(n){const names=Object.keys(THEMES),i=names.indexOf(n);if(i<0)
 function openHist(id){$("hist").close();
   task($("make"),"Opening your presentation",0,async()=>{
     const r=await fetch("/api/history/"+id);if(!r.ok)throw Error("That presentation could not be opened.");const j=await r.json();
-    deck=cleanDeck(j.deck);usePics=deck.pics;curId=j.id;pickTheme(j.theme);
+    deck=cleanDeck(j.deck);usePics=deck.visual==="photo";deck.pics=usePics;curId=j.id;pickTheme(j.theme);
     await fetchImgs(deck,5,90);aborted();render();setP(100);$("preview").scrollIntoView({behavior:"smooth"})})}
 
 /* presenter mode */
