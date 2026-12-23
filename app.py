@@ -126,6 +126,24 @@ def picture(slide, data, x, y, w, h):
     pic.width, pic.height = In(w), In(h)
     effect_3d(pic)
 
+def soft(slide, x, y, w, h, color, alpha, kind=MSO_SHAPE.OVAL):
+    """A flat, see-through decoration shape."""
+    sh = slide.shapes.add_shape(kind, In(x), In(y), In(w), In(h))
+    sh.line.fill.background()
+    sh.shadow.inherit = False
+    sh.fill.solid()
+    sh.fill.fore_color.rgb = rgb(color)
+    clr = sh._element.spPr.find(qn("a:solidFill"))[0]
+    node = clr.makeelement(qn("a:alpha"), {"val": str(int(alpha * 100000))})
+    clr.append(node)
+
+def decorate(s, accent):
+    soft(s, 10.9, -1.9, 4.2, 4.2, accent, 0.12)
+    soft(s, -1.5, 6.0, 3.0, 3.0, accent, 0.12)
+    soft(s, 0, 0, 0.14, 7.5, accent, 1, MSO_SHAPE.RECTANGLE)
+    for i in range(18):
+        soft(s, 11.5 + (i % 6) * 0.26, 0.45 + (i // 6) * 0.26, 0.07, 0.07, accent, 0.55)
+
 def fitted(slide, data, x, y, w, h):
     """Place a user-cropped picture inside the slot without cutting it again."""
     pic = slide.shapes.add_picture(io.BytesIO(data), 0, 0)
@@ -171,7 +189,9 @@ def build(deck, theme, noimg=False):
         fill.gradient_angle = 315
         fill.gradient_stops[0].color.rgb = rgb(bg1)
         fill.gradient_stops[1].color.rgb = rgb(bg2)
+        decorate(s, accent)
         t = s.shapes.title
+        s.shapes._spTree.append(t._element)  # keep the title above the decorations
         t.left, t.top, t.width, t.height = In(x), In(y), In(w), In(h)
         write(t, [title], size, ink, bold=True, heading=True, anchor=MSO_ANCHOR.MIDDLE)
         return s
@@ -181,28 +201,43 @@ def build(deck, theme, noimg=False):
         write(c, [emoji or "\u2728"], size, bg1, face="Segoe UI Emoji", align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
 
     def visual(s, data, emoji, x, y, w, h, own=None):
-        if own:
-            fitted(s, own, x, y, w, h)
-        elif data:
-            picture(s, data, x, y, w, h)
-        else:  # always keep a picture area: big emoji card
-            c = box(s, x, y, w, h, card)
-            write(c, [emoji or "\u2728"], 96, ink, face="Segoe UI Emoji", align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
+        if own or data:
+            px, py, pw, ph = x, y, w, h
+            if own:  # match the backing panel to the cropped shape
+                pic = s.shapes.add_picture(io.BytesIO(own), 0, 0)
+                r = pic.width / pic.height
+                pic._element.getparent().remove(pic._element)
+                pw = min(w, h * r)
+                ph = pw / r
+                px, py = x + (w - pw) / 2, y + (h - ph) / 2
+            soft(s, px + 0.2, py + 0.2, pw, ph, accent, 0.35, MSO_SHAPE.RECTANGLE)
+            if own:
+                fitted(s, own, x, y, w, h)
+            else:
+                picture(s, data, x, y, w, h)
+            return
+        cx, cy, d = x + w / 2, y + h / 2, min(w, h)
+        for k, alpha in ((1.0, 0.10), (0.8, 0.18)):
+            soft(s, cx - d * k / 2, cy - d * k / 2, d * k, d * k, accent, alpha)
+        c = box(s, cx - d * 0.3, cy - d * 0.3, d * 0.6, d * 0.6, card, MSO_SHAPE.OVAL)
+        write(c, [emoji or "\u2728"], 96, ink, face="Segoe UI Emoji", align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
 
-    s = new(str(deck.get("title", "")), 0.8, 1.9, 6.4, 2.4, 40)
-    badge(s, deck.get("emoji"), 0.8, 0.8, 1.0, 40)
-    box(s, 0.9, 4.45, 2.2, 0.12, accent)
-    text(s, 0.8, 4.8, 6.4, 1.5, [str(deck.get("subtitle", ""))], 20, ink)
+    s = new(str(deck.get("title", "")), 0.8, 2.3, 6.4, 2.2, 50 if len(str(deck.get("title", ""))) <= 32 else 40)
+    s.shapes.title.text_frame.vertical_anchor = MSO_ANCHOR.BOTTOM
+    badge(s, deck.get("emoji"), 0.8, 1.1, 1.0, 40)
+    box(s, 0.9, 4.7, 2.2, 0.12, accent)
+    text(s, 0.8, 5.05, 6.4, 1.6, [str(deck.get("subtitle", ""))], 24, ink)
     visual(s, photos[0], deck.get("emoji"), 7.5, 0.9, 5.0, 5.7, custom_image(deck))
     if deck.get("notes"):
         s.notes_slide.notes_text_frame.text = deck["notes"]
 
     for item, data in zip(slides, photos[1:]):
         bullets = [str(b) for b in item.get("bullets", [])[:6]]
-        s = new(str(item.get("title", "")), 1.8, 0.45, 6.0, 1.1, 30)
+        s = new(str(item.get("title", "")), 1.8, 0.45, 9.4, 1.1, 36 if len(str(item.get("title", ""))) <= 42 else 30)
         badge(s, item.get("emoji"), 0.7, 0.55, 0.9, 28)
         box(s, 0.7, 1.9, 7.0, 5.0, card)
-        text(s, 1.0, 2.2, 6.4, 4.4, ["\u2022 " + b for b in bullets], 17 if len(bullets) >= 5 else 20, ink, gap=10)
+        soft(s, 0.7, 2.5, 0.09, 3.8, accent, 1, MSO_SHAPE.RECTANGLE)
+        text(s, 1.0, 2.2, 6.4, 4.4, ["\u2022 " + b for b in bullets], (19 if len(bullets) >= 5 else 23) - (2 if len("".join(bullets)) > 260 else 0), ink, gap=10, anchor=MSO_ANCHOR.MIDDLE)
         visual(s, data, item.get("emoji"), 8.1, 1.9, 4.5, 5.0, custom_image(item))
         if item.get("notes"):
             s.notes_slide.notes_text_frame.text = item["notes"]
@@ -1123,24 +1158,30 @@ function slideEl(item,i,t){
     Object.assign(d.style,{position:"absolute",left:x*PX+"px",top:y*PX+"px",width:w*PX+"px",height:h*PX+"px"},css);st.append(d);return d};
   const txt=(x,y,w,h,lines,size,o={})=>{
     const d=box(x,y,w,h,{padding:"3.6px 7.2px",overflow:"hidden",fontSize:size+"px",lineHeight:"1.2",display:"flex",flexDirection:"column",
-      justifyContent:o.mid?"center":"flex-start",fontWeight:o.bold?"700":"400"});
+      justifyContent:o.end?"flex-end":o.mid?"center":"flex-start",fontWeight:o.bold?"700":"400"});
     lines.forEach(l=>{const p=document.createElement("div");p.textContent=l;p.style.fontFamily=fam(l,o.head);p.style.marginBottom=(o.gap||0)+"px";d.append(p)})};
   const badge=(x,y,d,size)=>{const b=box(x,y,d,d,{borderRadius:"50%",background:acc,color:bg1,boxShadow:shadow,display:"flex",alignItems:"center",justifyContent:"center",fontSize:size+"px",fontFamily:EMO});b.textContent=item.emoji||"\u2728"};
+  const soft=(x,y,w,h,a,round=true)=>box(x,y,w,h,{background:acc+Math.round(a*255).toString(16).padStart(2,"0"),borderRadius:round?"50%":"0"});
   const visual=(x,y,w,h)=>{
-    const own=item.mediaType==="picture"&&validImageUrl(item.customImage),a=own&&item.imageCropMeta&&+item.imageCropMeta.aspect;
-    if(a>0){const nw=Math.min(w,h*a),nh=nw/a;x+=(w-nw)/2;y+=(h-nh)/2;w=nw;h=nh}
-    const v=box(x,y,w,h,{boxShadow:shadow,overflow:"hidden"});
+    const own=item.mediaType==="picture"&&validImageUrl(item.customImage),r=own&&item.imageCropMeta&&+item.imageCropMeta.aspect;
+    if(r>0){const nw=Math.min(w,h*r),nh=nw/r;x+=(w-nw)/2;y+=(h-nh)/2;w=nw;h=nh}
     const src=own?item.customImage:imgs[i];
-    if(src)Object.assign(v.style,{backgroundImage:`url("${src}")`,backgroundSize:"cover",backgroundPosition:"center"});
-    else{Object.assign(v.style,{background:card,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"96px",fontFamily:EMO,borderRadius:"29px"});v.textContent=item.emoji||"\u2728"}};
+    if(src){soft(x+.2,y+.2,w,h,.35,false);
+      box(x,y,w,h,{boxShadow:shadow,backgroundImage:`url("${src}")`,backgroundSize:"cover",backgroundPosition:"center"});return}
+    const cx=x+w/2,cy=y+h/2,d=Math.min(w,h),ring=(k,a)=>soft(cx-d*k/2,cy-d*k/2,d*k,d*k,a);
+    ring(1,.1);ring(.8,.18);
+    const v=box(cx-d*.3,cy-d*.3,d*.6,d*.6,{background:card,borderRadius:"50%",boxShadow:shadow,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"96px",fontFamily:EMO});
+    v.textContent=item.emoji||"\u2728"};
+  soft(10.9,-1.9,4.2,4.2,.12);soft(-1.5,6,3,3,.12);soft(0,0,.14,7.5,1,false);
+  for(let k=0;k<18;k++)soft(11.5+(k%6)*.26,.45+Math.floor(k/6)*.26,.07,.07,.55);
   if(cover){
-    badge(.8,.8,1,40);txt(.8,1.9,6.4,2.4,[item.title],40,{bold:1,head:1,mid:1});
-    box(.9,4.45,2.2,.12,{background:acc,borderRadius:"6px",boxShadow:shadow});txt(.8,4.8,6.4,1.5,[item.sub||""],20);visual(7.5,.9,5,5.7);
+    badge(.8,1.1,1,40);txt(.8,2.3,6.4,2.2,[item.title],item.title.length<=32?50:40,{bold:1,head:1,end:1});
+    box(.9,4.7,2.2,.12,{background:acc,borderRadius:"6px"});txt(.8,5.05,6.4,1.6,[item.sub||""],24);visual(7.5,.9,5,5.7);
   }else{
-    const b=item.bullets.slice(0,6);
-    txt(1.8,.45,6,1.1,[item.title],30,{bold:1,head:1,mid:1});badge(.7,.55,.9,28);
-    box(.7,1.9,7,5,{background:card,borderRadius:"29px",boxShadow:shadow});
-    txt(1,2.2,6.4,4.4,b.map(x=>"\u2022 "+x),b.length>=5?17:20,{gap:10});visual(8.1,1.9,4.5,5);
+    const b=item.bullets.slice(0,6),size=(b.length>=5?19:23)-(b.join("").length>260?2:0);
+    txt(1.8,.45,9.4,1.1,[item.title],item.title.length<=42?36:30,{bold:1,head:1,mid:1});badge(.7,.55,.9,28);
+    box(.7,1.9,7,5,{background:card,borderRadius:"29px",boxShadow:shadow});soft(.7,2.5,.09,3.8,1,false);
+    txt(1,2.2,6.4,4.4,b.map(x=>"\u2022 "+x),size,{gap:10,mid:1});visual(8.1,1.9,4.5,5);
   }
   return st}
 function fit(){document.querySelectorAll(".holder").forEach(h=>{h.firstChild.style.transform=`scale(${h.clientWidth/960})`})}
