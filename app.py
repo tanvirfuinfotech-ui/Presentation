@@ -1031,8 +1031,9 @@ body::after{right:-18vmax;bottom:-8vmax;top:auto;left:auto;background:#10b981;an
  .tb button{flex:1 1 calc(33% - 8px)}.chips button{font-size:12px}.fmt{gap:12px}.ti{width:60px;height:60px}
  .pmbar button{padding:8px 12px}#pmnotes{font-size:16px}}
 @media print{.tb,#pm,#quota{display:none!important}.slidewrap{margin:0}}
-.ticks{display:flex;flex-direction:column;gap:6px}.tick{display:flex;flex-direction:row;align-items:center;gap:10px;margin:0;padding:10px 12px;border-radius:12px;background:#131a3f;border:1px solid #ffffff2b;cursor:pointer}
+.ticks{grid-column:1/-1;display:flex;flex-flow:row wrap;gap:8px}.ticks>span{flex-basis:100%}.tick{flex:1 1 150px}.tick{display:flex;flex-direction:row;align-items:center;gap:10px;margin:0;padding:10px 12px;border-radius:12px;background:#131a3f;border:1px solid #ffffff2b;cursor:pointer}
 .tick:has(:checked){border-color:#5eead4}.tick input{appearance:auto;width:18px;height:18px;margin:0;padding:0;flex:none;accent-color:#14b8a6}
+.ticks .tick{display:flex;flex-direction:row;align-items:center;gap:10px;margin:0}.ticks .tick input{margin:0;width:18px;height:18px}
 </style></head><body><main>
 <header class="top"><div class="tools"><span id="me"></span>
 <button class="icon" id="histbtn" title="My presentations" aria-label="My presentations"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>
