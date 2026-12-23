@@ -259,8 +259,8 @@ def allowed():
     return session.get("ok") is True
 
 # ---------- storage (Upstash/Vercel Redis if configured, else a temporary local file) ----------
-RURL = os.getenv("UPSTASH_REDIS_REST_URL") or os.getenv("KV_REST_API_URL")
-RTOK = os.getenv("UPSTASH_REDIS_REST_TOKEN") or os.getenv("KV_REST_API_TOKEN")
+RURL = os.getenv("UPSTASH_REDIS_REST_URL") or os.getenv("KV_REST_API_URL") or next((v for k, v in os.environ.items() if k.endswith("_KV_REST_API_URL")), None)
+RTOK = os.getenv("UPSTASH_REDIS_REST_TOKEN") or os.getenv("KV_REST_API_TOKEN") or next((v for k, v in os.environ.items() if k.endswith("_KV_REST_API_TOKEN")), None)
 PERSISTENT = bool(RURL and RTOK)
 LOCAL_DB = os.path.join(tempfile.gettempdir(), "slide_db.json")
 DAILY = int(os.getenv("DAILY_LIMIT", "5"))    # presentations per account per day
@@ -459,6 +459,9 @@ def accounts_add():
             return acc_reply(error="Username: 3-30 letters, numbers, dot, dash or underscore.")
         if len(pw) < 6:
             return acc_reply(error="Password must be at least 6 characters.")
+        if os.getenv("VERCEL") and not PERSISTENT:
+            return acc_reply(error="Account not created: no database is connected, so it would be lost. "
+                                   "Add Upstash Redis in Vercel, then redeploy.")
         if name == USER.lower() or user_get(name):
             return acc_reply(error="That username already exists.")
         salt = secrets.token_hex(16)
